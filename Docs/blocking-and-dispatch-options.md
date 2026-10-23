@@ -406,6 +406,29 @@ requirements rather than options:
   update inside the request's trace. UI push (Blazor / SignalR) rides `SubscribeToDelivery` as a
   consumer pattern, not framework work.
 
+#### Residual blocking under the decided design — and why stealing is not built
+
+Work stealing is inherited, not built: non-affine work is taken by any free worker, workers are
+pool-scheduled, and the pool's work-stealing deques are the stealing. The lineage's first remedy is
+included in its second. What can still block, exhaustively:
+
+1. **A slow handler serializes its own affinity lane** — the contract the lane exists to provide
+   (constraint 2), not a defect.
+2. **Cross-key collateral in a shared modulo-N lane** — the one surviving innocent-bystander case:
+   a hot key stalls other keys hashed to its lane. The remedy if it bites is channel-per-key, never
+   stealing — stolen affine work would break the lane's ordering promise.
+3. **A sync handler holds its pool worker** for its duration: bounded by worker count, failing as
+   visible queue growth into backpressure, never a deadlock cascade; shrinks as handlers migrate to
+   the async contract.
+4. **Opted-into sync bridges park their caller** (decision 2) — but with internal callers async and
+   completions no longer competing with parked callers for a starved pool, a blocked sync caller
+   blocks itself, not the system.
+
+The structural change: every residual is local, bounded, and instrumented (depth, dequeue-age,
+write-wait), where today's blocking is global and invisible. The design eliminates the exhaustion
+*cascade*; waiting survives only where someone chose it. The same-lane nested blocking send remains
+the recorded exception with its three candidate answers.
+
 ### Packaging
 
 Orthogonal to the options above: new dispatch types alongside `Dispatcher` /
