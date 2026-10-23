@@ -6,7 +6,8 @@ complete when the problem space is fully explored — not when there is a minimu
 implementing. Exploration means both breadth (areas not yet examined) and depth (iterating each
 option until its shape, variants, and failure modes are worked out). Decisions are recorded in the
 final section as they are made; the unexplored-areas section tracks what has not yet been worked
-through.
+through. The release-level question — whether this ships as a dual-surface major or as an
+async-only RD vNext — is compared in [rd-vnext.md](rd-vnext.md).
 
 ## Background
 
