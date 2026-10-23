@@ -492,6 +492,30 @@ problem/option/constraint above or is recorded as out of scope with a reason.
 
 ### Cross-cutting
 
+- **AOT and trimming (removing reflection).** Under consideration for the new major. The inventory
+  is five categories, each with a known remedy:
+  - *Type-name round-tripping in serialization* — `JsonMessageSerializer` writes
+    `AssemblyQualifiedName` into event metadata and `Type.GetType(name)` on read;
+    `StreamStoreRepository` stamps `AggregateClrTypeNameHeader` the same way. Remedy: an explicit
+    event-type registry (wire name → type/factory), which is also a versioning win independent of
+    AOT — today renaming a CLR type breaks replay of its own history.
+  - *Newtonsoft.Json* — reflection-based throughout (`ContractResolver`, serializer settings); the
+    AOT path is System.Text.Json source-generated contexts. The serializer is already behind
+    `IEventSerializer`, so this is an implementation swap, opt-in per decision posture.
+  - *Assembly scanning* — `MessageHierarchy` builds the message type tree by scanning loaded
+    assemblies at startup; `CustomConfigLoader` scans the AppDomain. Remedy: a source-generated
+    per-assembly registry (module initializer), which also deletes the startup scan cost.
+  - *`Activator.CreateInstance`* — aggregate construction through a non-public constructor in
+    `StreamStoreRepository`. Remedy: generated or registered factories.
+  - *Out of AOT scope by role* — the Shovel tool's `Assembly.LoadFrom` plugin loading (a tool, not
+    a library), reflection-invoke in the Testing package, and environment introspection
+    (`OS.cs`, entry-assembly paths), which is guardable.
+  The repo already ships analyzers, so a source-generator package fits its shape. The gRPC stack is
+  AOT-friendly by construction; the KurrentDB client dependency needs an AOT/trim audit. The
+  pattern that keeps this opt-in: interfaces take the registry/map as a dependency, the reflection
+  implementation stays the default, and the generated one is the AOT consumer's choice. The payoff
+  lands squarely on the web profile: Native AOT ASP.NET Core, faster cold starts, smaller
+  containers.
 - **Consumer migration tooling.** Whether `ReactiveDomain.Analyzers` ships diagnostics for the
   cutover (blocking `Send` from async contexts, sync connection calls on gRPC-backed stores).
 - **Shutdown and disposal ordering.** Today `Stop()` joins dedicated threads; under pool workers,
