@@ -428,8 +428,8 @@ The write path stage by stage under the decided design, with the open calls each
   exception): the error surface is data, not control flow.
 - **Event → UI confirmation.** `Success` does not mean the read model shows the change.
   Read-your-writes: `SendAsync` → `Success` → await the read model reaching the commit position
-  (the checkpoint / `WaitForCatchUp` machinery, already settled). Open: whether `Success` carries
-  the write position so that pattern is a one-liner.
+  (the checkpoint / `WaitForCatchUp` machinery, already settled). `Success` carrying the write
+  position would make that a one-liner — flagged for a design review, not assumed.
 - **Tracker scale.** One TCS plus timeout messages per in-flight command was sized for serialized
   dispatch; concurrent dispatch at per-gesture rates is where the pooled `IValueTaskSource` work
   lands (constraint 11).

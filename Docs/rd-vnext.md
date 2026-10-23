@@ -77,8 +77,8 @@ What is in the box if Option B is the shape (the confirmed ingredients, then the
   behind `IEventSerializer`; registries can arrive as implementations later). The full AOT track —
   event-type registry over type-name round-tripping, source-generated message registries, STJ
   source-gen, generated aggregate factories — is a later vNext release.
-- Analyzer support: bridge-from-async-context diagnostics, `ConfigureAwait` enforcement, migration
-  codefixes.
+- Analyzer support — confirmed, most likely r2: bridge-from-async-context diagnostics,
+  `ConfigureAwait` enforcement, migration codefixes.
 - Hosting integration: role interfaces in `Microsoft.Extensions.DependencyInjection`,
   `IHostedService` lifecycles, `RequestAborted`-wired cancellation.
 
@@ -99,15 +99,20 @@ that would foreclose one of these gets weighed against it explicitly.
 - **Channel-per-key affinity lanes** (the semantic upgrade past modulo-N). Seam: lane selection
   stays an internal policy of the dispatcher, never observable contract beyond "same key ⇒ same
   lane" — so per-key can arrive without a surface change.
-- **Snapshotting** on the management role. Seam: the management interface is designed to grow;
-  checkpoint and stream-naming machinery stays snapshot-agnostic rather than assuming full replay.
-- **Process managers / sagas** over the async contracts. Seam: correlation/causation stay on every
-  message; command dispatch and subscriptions stay composable from library code, not host magic.
-- **Scheduled / delayed commands** (`LaterService`'s successor). Seam: the timeout bus machinery
-  stays private so a durable scheduler can replace it without a contract break.
-- **Runtime async going stable** (and a future LTS retarget, e.g. net12). Seam: nothing couples to
-  preview flags or build-specific behavior; the net10 cross-proof keeps the no-runtime-async
-  regime continuously green until the feature is unconditional.
+- **Process managers** over the async contracts — and explicitly *not* sagas and *not* outboxes:
+  process managers are the pattern, full stop. Long-running coordination follows the existing
+  shape: a transient `LaterService` plus a combined watcher / reconciliation / restart service,
+  with **all timeouts carried in the source events** — recovery re-derives every pending timeout
+  from the log, so scheduling needs no durability of its own. Seam: the timeout bus machinery stays
+  private; correlation/causation stay on every message; dispatch and subscriptions stay composable
+  from library code, not host magic.
+- **Snapshotting** — dedicated snapshot mirror streams paired to aggregate streams, built on demand
+  and seamless to the consumer (`foo-123` and `foo|snap-123`, or similar). Much later and
+  unscheduled. Seam: the management role is designed to grow, and stream naming stays owned by
+  `IStreamNameBuilder` so a mirror convention can arrive without touching consumers.
+- **Runtime async going stable, and the net12 retarget** — confirmed as a long-term, unscheduled
+  target. Seam: nothing couples to preview flags or build-specific behavior; the net10 cross-proof
+  keeps the no-runtime-async regime continuously green until the feature is unconditional.
 - **SQLite / Postgres wrappers** as shipping backends (named in the options doc). Seam: the role
   interfaces stay backend-neutral and the conformance tests are written against the contracts, not
   the KurrentDB wrapper.
