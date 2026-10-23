@@ -275,6 +275,13 @@ Decision 5's shape, worked through the existing machinery:
   - *SQLite / Postgres:* subscriptions are query-paced by construction (polling or
     LISTEN/NOTIFY-prompted reads) — the wrapper simply does not read ahead of channel capacity.
     The same bounded-channel hand-off gives both backends one delivery architecture.
+- **The sync side is unaffected by the substrate, touched only by the bound.** The queue is
+  internal — sync consumers see `Start`/handlers/`IsLive`, and an unbounded channel reproduces the
+  current queue exactly, so the default changes nothing for anyone (constraint 5). Choosing a bound
+  is the opt-in, and for a sync producer (a reader or listener thread on a local store) pressure is
+  expressed by blocking that dedicated thread — one deliberate sync bridge, on threads built to
+  wait, no pool starvation. What is genuinely lost is the named dedicated drain thread in a thread
+  dump; diagnosability moves to counters and task naming.
 - **What this does not cover,** so the "fully covers the read side" claim stays honest: the
   dispatch/command queues (same channel substrate, separate design — pinning and head-of-line
   blocking options above), raw-listener consumers (advanced mode), and the read → subscription
