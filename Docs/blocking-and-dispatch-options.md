@@ -565,14 +565,15 @@ problem/option/constraint above or is recorded as out of scope with a reason.
    boundary is the vehicle for the floor change: consumers not ready for it stay on the current
    major, which keeps the drop inside the additive/opt-in posture (constraint 5) at the release
    level. The floor is net10.0 (LTS through Nov 2028); .NET 8 support ends 2026-11-10, so the cost
-   to consumers is a move they must make regardless. Whether
-   the floor is net10 or net11 stays open: net11 is an STS (support to ~mid-2028, ending *before*
-   net10's LTS window) and is not yet GA, and a net11 *floor* would exclude the LTS-sitting consumer
-   population for the two years until the next LTS — so jumping to 11 pays only if something the
-   design needs (runtime async maturing, a C# 15 capability) lands there, and multi-targeting
-   `net10.0;net11.0` remains available later as an additive move rather than a floor decision now.
-   AOT and the related platform work are additional reasons to consider 11; their detail lives in
-   the AOT item under unexplored areas, not here.
+   to consumers is a move they must make regardless. The packages **multi-target
+   `net10.0;net11.0`**: TFM compatibility is one-way, so a net11-only package would exclude every
+   net10 consumer, while multi-targeting gives each consumer its best match — and the net11 build
+   exists precisely to use the preview features, runtime async first (a net10-built assembly in a
+   net11 app gets the 11 runtime and BCL ambiently, but only a net11-compiled build gets
+   runtime-async codegen in its own methods). The CI matrix stays two jobs, net10/net11 replacing
+   net8/net10, and runtime-async behavioral differences are covered by that matrix rather than
+   discovered by consumers. AOT and the related platform work are additional reasons on the net11
+   side; their detail lives in the AOT item under unexplored areas, not here.
 6. **The read side moves to channels, with backpressure at the wrapper level, for every backend.**
    The model queue's substrate changes from the custom dedicated-thread `QueuedHandler` to a
    bounded single-reader channel — the ordering machinery ports intact — and each wrapper
