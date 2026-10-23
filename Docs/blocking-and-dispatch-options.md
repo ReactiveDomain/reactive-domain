@@ -255,6 +255,31 @@ whether management includes lifecycle or lifecycle stays on the implementation),
 repo's reserved-words discipline, and how `IConfiguredConnection` composes the roles for consumers
 that want one object.
 
+#### The read side: channels under the model, backpressure in the wrapper
+
+Decision 5's shape, worked through the existing machinery:
+
+- **The model queue ports intact.** Everything `ReadModelBase` guarantees rides on one FIFO with a
+  single consumer — sentinels, generations, capture barriers, relays, and checkpoint-paired
+  delivery are all just messages in order. A bounded single-reader `Channel<IMessage>` preserves
+  exactly that, so the hard-won machinery (constraint 8) moves unchanged; what changes is the
+  substrate: the drain loop is an async task instead of a dedicated thread, writes are awaitable,
+  and the overload policy is a constructor argument.
+- **Port details, not redesigns:** the `_dequeuing` thread-static that fences `Emit` works only
+  because set/clear brackets a fully synchronous `Route` — keep the drain's handler invocation
+  synchronous or move the fence to `AsyncLocal`; `Idle` / `MessageCount` come from counters
+  instead of the thread's queue (already tracked under observability).
+- **Backpressure is the wrapper's duty, per backend** (decision 4's integration clause):
+  - *KurrentDB gRPC:* the pump awaits the bounded channel write; the pull-paced client and HTTP/2
+    flow control carry the pressure to the server's log reader.
+  - *SQLite / Postgres:* subscriptions are query-paced by construction (polling or
+    LISTEN/NOTIFY-prompted reads) — the wrapper simply does not read ahead of channel capacity.
+    The same bounded-channel hand-off gives both backends one delivery architecture.
+- **What this does not cover,** so the "fully covers the read side" claim stays honest: the
+  dispatch/command queues (same channel substrate, separate design — pinning and head-of-line
+  blocking options above), raw-listener consumers (advanced mode), and the read → subscription
+  transition logic itself, which is preserved, not replaced.
+
 #### Combined interface vs. separate interfaces vs. separate wrappers
 
 Three postures for how sync and async relate, and where each one bites:
@@ -447,3 +472,10 @@ problem/option/constraint above or is recorded as out of scope with a reason.
    wrapper is the first implementation, not the specification, and the wrapper owns making whatever
    is behind it work smoothly with the system's elements — pull-paced delivery into bounded queues
    with backpressure, checkpoint pairing, drop recovery.
+5. **The read side moves to channels, with backpressure at the wrapper level, for every backend.**
+   The model queue's substrate changes from the custom dedicated-thread `QueuedHandler` to a
+   bounded single-reader channel — the ordering machinery ports intact — and each wrapper
+   (KurrentDB gRPC; SQLite / Postgres) implements backpressure in its own idiom: pull-pacing into
+   HTTP/2 flow control, or not querying ahead of channel capacity. One delivery architecture,
+   proven primitives, no custom scheduling. See the read-side iteration under the starvation
+   options for the port details and the honest edges.
