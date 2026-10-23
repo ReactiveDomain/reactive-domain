@@ -61,9 +61,11 @@ What is in the box if Option B is the shape (the confirmed ingredients, then the
 - Restartability assumed: subscriptions and connections recover from checkpoints.
 - `ConfigureAwait(false)` as a library invariant; EDI at the (adapter's) bridges; pooled
   `IValueTaskSource` for the command tracker.
-- AOT-ready: event-type registry instead of type-name round-tripping, source-generated message
-  registries instead of assembly scanning, STJ source-gen serializer, generated aggregate
-  factories.
+- AOT direction without the V1 requirement (decision 1): V1 ships with the existing serializer and
+  scanning, adds no *new* reflection, and keeps the cheap seams open (the serializer is already
+  behind `IEventSerializer`; registries can arrive as implementations later). The full AOT track —
+  event-type registry over type-name round-tripping, source-generated message registries, STJ
+  source-gen, generated aggregate factories — is a later vNext release.
 - Analyzer support: bridge-from-async-context diagnostics, `ConfigureAwait` enforcement, migration
   codefixes.
 - Hosting integration: role interfaces in `Microsoft.Extensions.DependencyInjection`,
@@ -91,4 +93,7 @@ Open slots (the "??"):
 
 ## Decisions
 
-None recorded yet.
+1. **AOT is not required for vNext V1.** The first vNext release ships on the existing serializer
+   and message discovery; it adds no new reflection and keeps the registry seams open, and the
+   reflection-removal / AOT track lands in a later vNext release. The comparison table's AOT row
+   describes structural freedom, not V1 scope.
