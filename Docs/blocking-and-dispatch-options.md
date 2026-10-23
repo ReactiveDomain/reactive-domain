@@ -342,7 +342,25 @@ problem/option/constraint above or is recorded as out of scope with a reason.
   teardown.
 - **Queue bounds and overload.** `QueuedHandler` is unbounded today; whether channels stay
   unbounded (memory as the failure mode) or bound and surface overload (block, shed, or fail the
-  publish).
+  publish). The two sides differ in what sits beneath them:
+  - *Subscription delivery:* the protocol already provides backpressure. HTTP/2 flow control
+    stalls a server whose client stops reading, KurrentDB's subscriptions are log-paced
+    server-side, and the client surface is pull-based (`Messages` as `IAsyncEnumerable`) — pressure
+    reaches exactly as far as the pump's pull loop. RD severs it at the unbounded enqueue: the pump
+    always returns immediately, so it always pulls at full speed. A bounded hand-off (the pump
+    awaiting a bounded channel write) propagates model-queue depth to the server's log reader with
+    no new protocol mechanism needed from KurrentDB. Open: server policy for a long-stalled stream
+    (idle/keepalive/drop — verify against KurrentDB behavior), and whether slowing checkpoints is
+    acceptable to every consumer (it is the natural semantics of being behind).
+  - *Dispatch and command queues:* in-process, nothing beneath them — overload policy
+    (bound-and-block, shed, fail the publish) is entirely this framework's design choice.
+  - *`System.Threading.Channels` provides every policy above as a constructor option.* A bounded
+    channel's `FullMode` is the overload policy: `Wait` (an async writer awaits space without
+    holding a thread — backpressure), `DropNewest` / `DropOldest` / `DropWrite` (shedding), and
+    `TryWrite` returning false (fail the publish). The reader side is a pull-based
+    `IAsyncEnumerable`, which is what lets a pump awaiting a bounded write compose with the HTTP/2
+    flow control below it. Choosing channels for dispatch makes the overload question configuration
+    rather than machinery.
 - **Observability.** Queue stats, idle detection (`Idle` is polled by tests and shutdown), and
   slow-message watch all assume the thread-per-queue model; their equivalents under channels +
   pool workers.
