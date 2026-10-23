@@ -9,6 +9,17 @@ The problem space, constraints, and per-area options live in
 release-level comparison and the vNext composition. It is complete when the comparison is fully
 explored, not when there is a minimum sufficient to choose.
 
+## The goal
+
+The core goal for either option is a **root-and-branch resolution of the SEDA challenges** — the
+three archetypes named in the options doc: starvation, pinning, and head-of-line blocking — along
+with the updates that make sense around it (the platform floor, channels, the observability stack,
+hosting integration). Root-and-branch is the bar the comparison measures against: an option that
+leaves an archetype mitigated rather than resolved — a dedicated scheduler shielding a blocking
+path, a bound hiding an unbounded design — does not meet the goal, whichever release shape it
+wears. The residual-blocking synthesis in the options doc defines what "resolved" leaves behind:
+waiting that is local, bounded, instrumented, and chosen.
+
 ## The two options
 
 ### Option A — dual-surface major ("evolve in place")
