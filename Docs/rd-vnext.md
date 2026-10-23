@@ -82,15 +82,38 @@ What is in the box if Option B is the shape (the confirmed ingredients, then the
 - Hosting integration: role interfaces in `Microsoft.Extensions.DependencyInjection`,
   `IHostedService` lifecycles, `RequestAborted`-wired cancellation.
 
-Open slots (the "??"):
+Open slots for r1 (the "??"):
 
 - The async command contract and dispatch model (pinning options and packaging, still open in the
   options doc) — vNext is their natural home either way.
-- Snapshotting surface on the management role.
-- Persistent / competing-consumer subscriptions as a consuming-role capability.
-- Process managers / sagas over the async contracts.
-- Scheduled / delayed commands (`LaterService`'s successor).
-- What else earns a slot: anything that is cheaper to build into a clean core than to retrofit.
+- What else earns an r1 slot: anything that is cheaper to build into a clean core than to retrofit.
+
+## Long-term targets
+
+Documented so they can inform r1 decisions: each names the seam r1 must keep open, and an r1 choice
+that would foreclose one of these gets weighed against it explicitly.
+
+- **The AOT / reflection-removal track** (decision 1). Seam: serialization stays behind
+  `IEventSerializer`; message discovery and aggregate construction stay behind replaceable seams;
+  r1 adds no new reflection and no new type-name round-tripping on new surfaces.
+- **Channel-per-key affinity lanes** (the semantic upgrade past modulo-N). Seam: lane selection
+  stays an internal policy of the dispatcher, never observable contract beyond "same key ⇒ same
+  lane" — so per-key can arrive without a surface change.
+- **Snapshotting** on the management role. Seam: the management interface is designed to grow;
+  checkpoint and stream-naming machinery stays snapshot-agnostic rather than assuming full replay.
+- **Persistent / competing-consumer subscriptions** as a consuming-role capability. Seam: the
+  consuming contracts don't assume every subscription is checkpoint-owned by the consumer; delivery
+  envelopes can carry an ack handle later.
+- **Process managers / sagas** over the async contracts. Seam: correlation/causation stay on every
+  message; command dispatch and subscriptions stay composable from library code, not host magic.
+- **Scheduled / delayed commands** (`LaterService`'s successor). Seam: the timeout bus machinery
+  stays private so a durable scheduler can replace it without a contract break.
+- **Runtime async going stable** (and a future LTS retarget, e.g. net12). Seam: nothing couples to
+  preview flags or build-specific behavior; the net10 cross-proof keeps the no-runtime-async
+  regime continuously green until the feature is unconditional.
+- **SQLite / Postgres wrappers** as shipping backends (named in the options doc). Seam: the role
+  interfaces stay backend-neutral and the conformance tests are written against the contracts, not
+  the KurrentDB wrapper.
 
 ## Open questions
 
