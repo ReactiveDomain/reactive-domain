@@ -8,6 +8,23 @@ option until its shape, variants, and failure modes are worked out). Decisions a
 final section as they are made; the unexplored-areas section tracks what has not yet been worked
 through.
 
+## Background
+
+ReactiveDomain's threading model is SEDA by deliberate choice, not accident: deterministic thread
+management with discipline — a bus dispatching to defined queues, dedicated named threads, explicit
+hand-offs — was the best available answer when the framework was designed, and it bought real
+properties: predictable scheduling, legible thread dumps, no reliance on a shared pool whose
+behavior the framework could not control. The problems in this document are not indictments of that
+choice; they are the places where its premises have aged.
+
+What changed is the platform. .NET's async support has matured from the era that made SEDA the
+disciplined option into a standardized model — `Task`, `async`/`await`, `System.Threading.Channels`,
+`IValueTaskSource`, a work-stealing pool as the default substrate — that now provides, as
+infrastructure, what SEDA builds by hand. This effort revisits the patterns in that light.
+
+Because ReactiveDomain is a public framework with consuming projects, the revisit is **additive and
+opt-in**: existing consumers keep the behavior they have until they choose otherwise (constraint 5).
+
 ## The mechanism
 
 The three problems — **starvation**, **pinning**, and **head-of-line blocking** — are one mechanism
@@ -113,9 +130,12 @@ Any design must respect all of these.
    exactly one `Success` / `Fail`, response after ack. `Send`, `TrySend`, `TrySendAsync` and
    `SendAsync` keep their documented semantics, including the inline nested-send guarantee on
    publisher queue threads.
-5. **Public surface is a consumer build concern.** Every library is a published NuGet package with
+5. **New changes are additive and opt-in.** Every library is a published NuGet package with
    consumers not visible from this repo. The synchronous `IStreamStoreConnection` / `IRepository` /
-   `IHandleCommand<T>` surfaces are V1 contracts and keep working; everything new is additive.
+   `IHandleCommand<T>` surfaces are V1 contracts and keep working; everything new is additive; and
+   beyond compiling, existing consumers keep the *runtime behavior* they have — concurrency,
+   scheduling, and ordering characteristics change only where a consumer opts in. Internal rework
+   that preserves observable behavior remains fair game.
 6. **Multi-targeting is `net8.0;net10.0`**, so default interface members are available as a
    non-breaking way to grow an interface.
 7. **Dependency order: the persistence async surface lands before pool-scheduled dispatch.**
@@ -249,10 +269,15 @@ remake the combined interface's foreclosure with extra steps.
 Orthogonal to the options above: new dispatch types alongside `Dispatcher` /
 `MultiQueuedPublisher` (consumers opt in; both models coexist) versus reworking the existing types'
 internals in place (every consumer gets the new behavior; bigger blast radius under constraint 5).
+Constraint 5's opt-in requirement narrows this: an in-place rework that changes existing consumers'
+concurrency or scheduling behavior is outside the valid space, so the open question is really *how*
+the opt-in is expressed — new types, or new modes on the existing types that defaults leave off.
 
 ## Open questions
 
-1. **Packaging for the dispatch redesign** — new types alongside, or in-place rework.
+1. **Packaging for the dispatch redesign** — how the opt-in is expressed: new types alongside, or
+   new off-by-default modes on the existing types (in-place rework that changes existing behavior
+   is excluded by constraint 5).
 2. **Inline nested-send contract under async** — `AsyncLocal` detection preserving today's
    guarantee, or a deliberately revised contract.
 
