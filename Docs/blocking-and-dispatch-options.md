@@ -148,15 +148,21 @@ internals in place (every consumer gets the new behavior; bigger blast radius un
 
 ## Open questions
 
-1. **Surface shape for P1** — DIMs on the V1 interfaces vs. new `*Async` interfaces. Pivots on
-   whether consumers implement `IStreamStoreConnection` / `IRepository` themselves or only consume
-   RD's implementations.
-2. **TCP wrapper** — does `EventStoreConnectionWrapper` get the async surface too (it is natively
-   async underneath), or is async gRPC-forward only?
-3. **Packaging for P2/P3** — new types alongside, or in-place rework.
-4. **Inline nested-send contract under async** — `AsyncLocal` detection preserving today's
+1. **Packaging for P2/P3** — new types alongside, or in-place rework.
+2. **Inline nested-send contract under async** — `AsyncLocal` detection preserving today's
    guarantee, or a deliberately revised contract.
 
 ## Decisions
 
-None recorded yet.
+1. **P1 surface shape: new `*Async` interfaces** (`IStreamStoreConnectionAsync`, an async
+   repository contract), not DIMs on the V1 interfaces. Consumers generally use RD's
+   implementations rather than implementing the interfaces themselves, so the DIM advantage (no
+   implementor breaks) buys little, and a separate interface is the cleaner capability signal — a
+   component that needs async can require it in its signature instead of `is`-checking.
+2. **Sync and async are supported concurrently, as a requirement, not a courtesy.** Projects
+   cutting over run mixed for extended periods, and projects on sync local backing stores may never
+   cut over. The gRPC wrapper implements both surfaces on one connection instance; the sync surface
+   is not deprecated. A sync-only implementation (a local backing store) stays fully valid by
+   implementing only the V1 interfaces.
+3. **The TCP wrapper is legacy.** `EventStoreConnectionWrapper` does not get the async surface;
+   async is gRPC-forward. Its dedicated-reactor-thread model also means it does not exhibit P1.
