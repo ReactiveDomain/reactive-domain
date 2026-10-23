@@ -112,6 +112,11 @@ that would foreclose one of these gets weighed against it explicitly.
   interfaces stay backend-neutral and the conformance tests are written against the contracts, not
   the KurrentDB wrapper.
 
+**Noted stance:** custom projections and persistent subscriptions are deeply suspect features for
+KurrentDB. Neither is a target, and nothing in vNext designs around or depends on them: projection
+is the read models' job on the client, position is the consumer's to own, and the role interfaces
+expose neither capability.
+
 ## Open questions
 
 1. Which option — or what evidence would decide it (a consumer census? a spike of the adapter?).
