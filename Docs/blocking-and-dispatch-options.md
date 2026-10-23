@@ -516,6 +516,20 @@ problem/option/constraint above or is recorded as out of scope with a reason.
   - *Tooling maturity is a watch item*: in-box diagnostics (`dotnet-trace`, `dotnet-counters`,
     `Meter`/`ActivitySource`) understand runtime async; third-party APM agents may not yet — the
     net10 asset doubles as the classically-shaped fallback for consumers whose tooling lags.
+  The channel substrate adds three of its own:
+  - *Channels ship no hooks.* `Count` and `CreateBounded`'s `ItemDropped` callback are the entire
+    observable surface — no events, no names. Latency, rates, and identity are measured at the two
+    ends the framework owns (stamp on write, measure on read); observability is designed in, never
+    inherited from the primitive.
+  - *A stalled consumer is invisible to a thread dump.* A stuck `QueuedHandler` was a named thread
+    with a stack; a stalled drain is a task parked on `ReadAsync` — nothing in a classic dump, and
+    the hang diagnostic moves to `dotnet-dump`'s `dumpasync` (whose output runtime async also
+    reshapes). Mitigation: stalls become alertable instead of findable — a time-since-last-dequeue
+    gauge per lane.
+  - *Backpressure is a new state needing its own instrument.* An engaged bound shows upstream as
+    mystery latency; write-wait duration (call → completion of `WriteAsync`) makes engagement a
+    first-class signal distinguishing "full" from "slow", and `ItemDropped` feeds the drop counter
+    under the `Drop*` modes.
 - **Mechanism alternatives.** `System.Threading.Channels` is assumed; TPL Dataflow and a custom
   scheduler have not been weighed, nor has `ExecutionContext`/`AsyncLocal` flow cost through the
   dispatch path.
