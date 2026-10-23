@@ -161,7 +161,15 @@ Any design must respect all of these.
    ordering, and the framework owes them the documented behavior, not protection. The one edge
    still in play is the unbounded model queue — the same backpressure gap as the dispatch queues,
    tracked once under unexplored areas.
-9. **Async style (per review guidance):** `ExceptionDispatchInfo` when transferring captured
+9. **Drops are expected, not exceptional: subscriptions and connections must be restartable.** The
+   design assumes the server may drop a subscription — or the connection — at any time, stalled
+   streams under backpressure included, and recovers from checkpoints rather than depending on any
+   server-side stall or keepalive policy. Subscription-level machinery exists: `StreamListener`
+   resumes a dropped live subscription from its last version, and an unrecoverable resume faults
+   the model's `Subscriptions` task instead of stalling silently. Connection-level restart
+   (recreating the wrapper and re-establishing every subscription on it) has no machinery yet —
+   tracked under unexplored areas.
+10. **Async style (per review guidance):** `ExceptionDispatchInfo` when transferring captured
    exceptions across a boundary; `task.GetAwaiter().GetResult()` over `task.Result` at blocking
    bridges; pooled `IValueTaskSource` for internal single-awaiter sources (e.g. the per-command
    response source in `CommandTracker`); public async members return `Task`, since library
@@ -211,7 +219,7 @@ Points where the async surface should not just mirror V1, each needing a worked 
 - **`TryGetByIdAsync` cannot use `out`.** Shape options: `Task<TAggregate?>` with null-as-missing,
   or a result record. Nullable return reads cleanest against the existing `NotNullWhen` pattern's
   intent.
-- **Returns are `Task`, not `ValueTask`** (constraint 9): the surface is public and consumers may
+- **Returns are `Task`, not `ValueTask`** (constraint 10): the surface is public and consumers may
   multi-await; pooling stays internal.
 
 #### Combined interface vs. separate interfaces vs. separate wrappers
@@ -317,6 +325,11 @@ problem/option/constraint above or is recorded as out of scope with a reason.
   the async path, in what order, and which are stuck sync because a V1 contract above them is sync.
 - **Testing surface.** What `MockStreamStoreConnection` / `NullConnection` and the Testing package
   implement so both the sync and async paths are testable, including the mixed cutover case.
+- **Connection-level restart.** Constraint 9 assumes a connection may need recreating, and no
+  machinery exists: listeners and repositories hold the connection reference, `Close()` is
+  one-way, and nothing re-establishes subscriptions on a replacement. Whether this is a managed
+  reconnecting wrapper, a factory consumers own, or out of scope (restart the process) needs
+  working through.
 
 ### Command side
 
@@ -349,8 +362,9 @@ problem/option/constraint above or is recorded as out of scope with a reason.
     reaches exactly as far as the pump's pull loop. RD severs it at the unbounded enqueue: the pump
     always returns immediately, so it always pulls at full speed. A bounded hand-off (the pump
     awaiting a bounded channel write) propagates model-queue depth to the server's log reader with
-    no new protocol mechanism needed from KurrentDB. Open: server policy for a long-stalled stream
-    (idle/keepalive/drop — verify against KurrentDB behavior), and whether slowing checkpoints is
+    no new protocol mechanism needed from KurrentDB. What the server does with a long-stalled
+    stream needs no verification: constraint 9 assumes drops and recovers from checkpoints, so the
+    design is independent of server stall policy. Still open: whether slowing checkpoints is
     acceptable to every consumer (it is the natural semantics of being behind).
   - *Dispatch and command queues:* in-process, nothing beneath them — overload policy
     (bound-and-block, shed, fail the publish) is entirely this framework's design choice.
