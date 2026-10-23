@@ -441,8 +441,23 @@ problem/option/constraint above or is recorded as out of scope with a reason.
     flow control below it. Choosing channels for dispatch makes the overload question configuration
     rather than machinery.
 - **Observability.** Queue stats, idle detection (`Idle` is polled by tests and shutdown), and
-  slow-message watch all assume the thread-per-queue model; their equivalents under channels +
-  pool workers.
+  slow-message watch assume the thread-per-queue model. The candidate replacement is the in-box
+  diagnostics stack — zero dependencies for a published package, zero cost with no listener,
+  consumer-exported (OTel or `dotnet-counters`), which keeps it inside the opt-in constraint:
+  - *`Meter`* for the gauges: channel depth per queue/model (tagged by name — the identity that
+    lived in a thread name moves to a metric tag), enqueue→dequeue latency and handler-duration
+    histograms (the slow-message watch becomes threshold logging off that histogram), counters for
+    published / handled / dropped-by-`FullMode`.
+  - *`ActivitySource`* for per-message tracing: a span per handle, enqueue→dequeue linked, with
+    RD's `CorrelationId`/`CausationId` mapped onto trace and parent — the framework already carries
+    propagation on the message, which is the W3C pattern. Exceeds the lost thread-dump view: a
+    trace shows a command's causal chain across queues, including time waiting in a channel vs
+    executing.
+  - *Runtime counters* (`dotnet-counters` ThreadPool instruments) as the documented production
+    diagnostic for the starvation archetype itself.
+  Still to work: exact metric/span names, where envelopes get timestamped, what `Idle` becomes for
+  tests (counter equality vs a drained-sentinel await), and whether `QueueStatsCollector` stays as
+  a shim over the meters.
 - **Mechanism alternatives.** `System.Threading.Channels` is assumed; TPL Dataflow and a custom
   scheduler have not been weighed, nor has `ExecutionContext`/`AsyncLocal` flow cost through the
   dispatch path.
