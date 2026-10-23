@@ -25,6 +25,12 @@ infrastructure, what SEDA builds by hand. This effort revisits the patterns in t
 Because ReactiveDomain is a public framework with consuming projects, the revisit is **additive and
 opt-in**: existing consumers keep the behavior they have until they choose otherwise (constraint 5).
 
+One repo-wide pattern this document leans on throughout: **advanced mode**. High-level constructs
+(`ReadModelBase`, the dispatcher, the repository) carry the guarantees; the low-level constructs
+they are built from stay public, and implementing against one is a deliberate choice to own what
+the layer above would have handled. The framework owes advanced-mode consumers documented behavior,
+not protection.
+
 ## The mechanism
 
 The three problems — **starvation**, **pinning**, and **head-of-line blocking** — are one mechanism
