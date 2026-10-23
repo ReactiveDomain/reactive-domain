@@ -1,8 +1,12 @@
 # Blocking, exhaustion, and dispatch: problem space and options
 
-**Status: problem definition.** This document defines the problem space, the constraints that bound
-the valid solution space, and the options under consideration. It is not a decision record;
-decisions will be added to the final section as they are made.
+**Status: problem definition, in progress.** This document defines the problem space, the
+constraints that bound the valid solution space, and the options under consideration. It is
+complete when the problem space is fully explored — not when there is a minimum sufficient to start
+implementing. Exploration means both breadth (areas not yet examined) and depth (iterating each
+option until its shape, variants, and failure modes are worked out). Decisions are recorded in the
+final section as they are made; the unexplored-areas section tracks what has not yet been worked
+through.
 
 ## The mechanism
 
@@ -119,6 +123,37 @@ In every variant, the repository grows an async path (`GetByIdAsync` / `SaveAsyn
 callers (`StreamReader`, listener startup, subscription establishment) move onto the async path so
 the framework stops starving itself regardless of consumer migration.
 
+#### Iterating the async surface shape
+
+Points where the async surface should not just mirror V1, each needing a worked answer:
+
+- **Per-call credentials do not carry over.** The gRPC wrapper already throws on them
+  (`RejectPerCallCredentials`); the async interface can omit the parameter entirely rather than
+  inherit a slot that only ever throws.
+- **`params EventData[]` conflicts with `CancellationToken`.** A trailing token cannot follow
+  `params`; the async append takes `IEnumerable<EventData>` (or `ReadOnlyMemory<EventData>`) and a
+  defaulted token.
+- **Slice reads vs. streaming reads.** `Task<StreamEventsSlice>` mirrors V1 and drops into the
+  repository's paging loop unchanged. `IAsyncEnumerable<RecordedEvent>` is the native gRPC shape
+  and dissolves the slice bookkeeping — including the second RPC the wrapper makes today to recover
+  `LastEventNumber` on empty pages — but the repository's version checks consume slice metadata
+  (`NextEventNumber`, `IsEndOfStream`, `LastEventNumber`). Candidates: slice-only (smallest step),
+  both members (two ways to do one thing, each needing a when-to-choose doc), streaming-only with a
+  repository rework (largest step, best end state). Unresolved.
+- **Async subscribes.** `Task<IDisposable> SubscribeToStreamAsync(...)` etc., where the task
+  completes when the subscription is established — replacing `EnsureEstablished`'s blocking wait
+  with the same never-a-live-handle-for-a-dead-subscription contract. Callback signatures initially
+  unchanged (sync `Action<RecordedEvent>`); an async delivery contract is a separate, still-open
+  question (see unexplored areas).
+- **Exception surface is identical.** The async methods throw the same mapped RD exception types
+  (`WrongExpectedVersionException` etc.). No EDI is needed on the native path — there is no bridge;
+  EDI concerns remain confined to the surviving sync bridges.
+- **`TryGetByIdAsync` cannot use `out`.** Shape options: `Task<TAggregate?>` with null-as-missing,
+  or a result record. Nullable return reads cleanest against the existing `NotNullWhen` pattern's
+  intent.
+- **Returns are `Task`, not `ValueTask`** (constraint 8): the surface is public and consumers may
+  multi-await; pooling stays internal.
+
 ### P2 — async command handlers
 
 - `IHandleCommandAsync<T>` returning `Task<CommandResponse>`, with a `CommandHandler` variant that
@@ -140,6 +175,36 @@ the framework stops starving itself regardless of consumer migration.
 | Competing consumers (minimal) | One shared queue, N dedicated threads, for non-affine messages; affine messages keep hashed queues | Work-stealing's effect without the machinery; small and self-contained; no public surface change. Leaves P2 untouched — threads still pinned by slow handlers. |
 | Channels + pool workers (convergent) | `Channel<IMessage>` per affinity key for serialized lanes; non-affine work scheduled on pool workers; async handlers compose directly | Resolves P2 and P3 in one design: the pool does the stealing, an awaiting worker holds no thread, dedicated threads stop being the unit of dispatch. Largest change; gated on P1 by constraint 7. |
 
+#### Iterating the channels + pool workers design
+
+- **Worker model.** Two sub-shapes for non-affine work: (i) fixed worker tasks competing over one
+  channel — stable stats, natural `Idle` detection, bounded concurrency by worker count; (ii)
+  per-message pool dispatch bounded by a semaphore — maximal stealing, but idle detection and
+  queue stats need rebuilding from counters. (i) is the smaller conceptual change; with async
+  handlers, its workers are tasks, not threads, so a worker awaiting a slow handler still costs
+  nothing.
+- **Affinity lanes: modulo-N preserves the contract; channel-per-key changes it.** Today an affine
+  message lands in queue `QueueId % N` — distinct keys deliberately share lanes, and the published
+  behavior is "same key ⇒ same lane", not "a lane holds one key". Keeping a fixed set of N affinity
+  channels reproduces that exactly, keeps lane count bounded, and eliminates the
+  creation/idle-disposal/teardown lifecycle questions entirely. Channel-per-key is the semantic
+  upgrade (no cross-key head-of-line blocking) at the cost of unbounded cardinality and a
+  lifecycle design. Modulo-N first is the conservative iteration; per-key remains a follow-on
+  option, not a prerequisite.
+- **The nested-send hazard shrinks instead of moving.** The inline path exists because a blocking
+  nested send from a queue thread could land behind its own sender in a FIFO lane. Under pool
+  workers, non-affine commands have no FIFO lane — a nested send just schedules and completes, and
+  the inline mechanism becomes unnecessary for them. The deadlock survives only in one corner: a
+  handler inside an affinity lane blocking on a nested send of a command that hashes to the *same
+  lane*. Options there: an `AsyncLocal` lane marker enabling inline execution (preserves today's
+  guarantee across `await`), detect-and-fail-fast (turn a silent timeout into an immediate
+  diagnostic), or document-and-forbid. This reframes open question 2: it is about affinity lanes
+  only, not the dispatcher at large.
+- **Shutdown.** `Stop()` today joins dedicated threads; channels complete their writers and the
+  drain is `await`-able. In-flight handler tasks at shutdown either get drained (bounded by a
+  timeout) or abandoned with their `Fail` published — interacts with `CommandTracker` disposal and
+  belongs with the unexplored shutdown item.
+
 ### Packaging
 
 Orthogonal to the options above: new dispatch types alongside `Dispatcher` /
@@ -151,6 +216,62 @@ internals in place (every consumer gets the new behavior; bigger blast radius un
 1. **Packaging for P2/P3** — new types alongside, or in-place rework.
 2. **Inline nested-send contract under async** — `AsyncLocal` detection preserving today's
    guarantee, or a deliberately revised contract.
+
+## Not yet explored
+
+Areas of the problem space that have been named but not worked through. Each either graduates to a
+problem/option/constraint above or is recorded as out of scope with a reason.
+
+### Persistence side
+
+- **Subscription establishment and the pump model.** `EnsureEstablished` blocks up to 30s per
+  subscribe; an async subscribe variant has not been designed. The pump delivers `eventAppeared` on
+  pool threads — whether the async surface should offer an async delivery contract
+  (`Func<RecordedEvent, Task>`) or keep sync callbacks and leave yielding to the consumer.
+- **Internal caller migration map.** Which of RD's own call sites (`StreamReader`,
+  `StreamListener`, `ReadModelBase` startup/catch-up, `CorrelatedStreamStoreRepository`) move to
+  the async path, in what order, and which are stuck sync because a V1 contract above them is sync.
+- **Testing surface.** What `MockStreamStoreConnection` / `NullConnection` and the Testing package
+  implement so both the sync and async paths are testable, including the mixed cutover case.
+
+### Command side
+
+- **Sender-side pressure.** `SendAsync` frees the sender thread but places no bound on in-flight
+  commands; whether the solution space includes backpressure (bounded in-flight, queue depth
+  limits) or leaves admission control to the caller.
+- **Tracker scale and allocation.** One `CommandTracker` + TCS per in-flight command, plus timeout
+  messages through `LaterService`/the timeout bus. Behavior and allocation profile when
+  concurrency raises in-flight counts by an order of magnitude; the pooled `IValueTaskSource`
+  design for the response source.
+- **Cancellation propagation.** What a `CancellationToken` on the async handler contract is wired
+  to (`command.IsCanceled`, response timeout, dispatcher shutdown), and what cancelling an
+  in-flight handler means for the response protocol.
+- **Error semantics for async handlers.** Faulted handler tasks vs. thrown-before-first-await;
+  unobserved exceptions; whether `Fail` wrapping is identical on both paths.
+
+### Dispatch redesign
+
+- **Concurrency limits.** Whether non-affine execution is bounded (max degree of parallelism per
+  dispatcher) or pool-limited; what the knob is and its default.
+- **Affinity lane lifecycle.** Channel-per-key implies key cardinality questions: creation,
+  idle disposal, fairness between a hot lane and the non-affine pool, and ordering during lane
+  teardown.
+- **Queue bounds and overload.** `QueuedHandler` is unbounded today; whether channels stay
+  unbounded (memory as the failure mode) or bound and surface overload (block, shed, or fail the
+  publish).
+- **Observability.** Queue stats, idle detection (`Idle` is polled by tests and shutdown), and
+  slow-message watch all assume the thread-per-queue model; their equivalents under channels +
+  pool workers.
+- **Mechanism alternatives.** `System.Threading.Channels` is assumed; TPL Dataflow and a custom
+  scheduler have not been weighed, nor has `ExecutionContext`/`AsyncLocal` flow cost through the
+  dispatch path.
+
+### Cross-cutting
+
+- **Consumer migration tooling.** Whether `ReactiveDomain.Analyzers` ships diagnostics for the
+  cutover (blocking `Send` from async contexts, sync connection calls on gRPC-backed stores).
+- **Shutdown and disposal ordering.** Today `Stop()` joins dedicated threads; under pool workers,
+  what drains, what is abandoned, and how that interacts with `Close()` on the connection.
 
 ## Decisions
 
