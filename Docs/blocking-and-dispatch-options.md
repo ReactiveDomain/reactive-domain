@@ -222,6 +222,39 @@ Points where the async surface should not just mirror V1, each needing a worked 
 - **Returns are `Task`, not `ValueTask`** (constraint 10): the surface is public and consumers may
   multi-await; pooling stays internal.
 
+#### The three-part split: consuming, writing, management
+
+The async surface is designed as three role interfaces, not one connection interface (decision 4):
+
+- **Consuming (read / subscribe).** Stream reads, `$all` and filtered subscriptions, checkpoint
+  delivery, subscription establishment. This is the part where delivery semantics live — pull-paced
+  so that a bounded queue behind it propagates backpressure (see the backpressure analysis), and
+  restartable from checkpoints per constraint 9.
+- **Pushing / writing.** Append with `expectedVersion` — the linearization point (constraint 1).
+  The smallest and most stable of the three.
+- **Management.** Stream deletes (soft and hard, today misfiled as peer operations of append),
+  stream metadata when it surfaces, and whatever connection lifecycle belongs on a contract rather
+  than the implementation. The part most likely to vary per backend.
+
+What the split buys:
+
+- **Role-based injection.** A read model needs consuming only; a repository needs consuming and
+  writing; ops tooling needs management. Each component states its needs exactly, and test fakes
+  implement one role, not a connection.
+- **Capability honesty per backend.** The KurrentDB gRPC wrapper is the first implementation, not
+  the specification — the contracts stay backend-neutral (RD types only: `Position`,
+  `StreamStoreEventFilter`, `RecordedEvent` — never client-library types), and a backend that can
+  consume but not manage implements two interfaces instead of lying about the third.
+- **A defined home for integration duties.** The wrapper, not the consumer, owns making whatever is
+  behind the interface work smoothly with the system's elements: pull-paced delivery into bounded
+  queues, checkpoint pairing, drop recovery, establishment semantics. The interfaces promise system
+  behavior; the wrapper absorbs backend behavior.
+
+Open within the split: exact member allocation (where subscription establishment reporting lives;
+whether management includes lifecycle or lifecycle stays on the implementation), naming under the
+repo's reserved-words discipline, and how `IConfiguredConnection` composes the roles for consumers
+that want one object.
+
 #### Combined interface vs. separate interfaces vs. separate wrappers
 
 Three postures for how sync and async relate, and where each one bites:
@@ -408,3 +441,9 @@ problem/option/constraint above or is recorded as out of scope with a reason.
 3. **The TCP wrapper is legacy.** `EventStoreConnectionWrapper` does not get the async surface;
    async is gRPC-forward. Its dedicated-reactor-thread model also means it does not starve the
    pool.
+4. **The async streamstore surface is three role interfaces**: consuming (read / subscribe),
+   pushing / writing, and management — not one connection contract (see the three-part split under
+   the starvation options). The contracts are backend-neutral and system-facing: the KurrentDB gRPC
+   wrapper is the first implementation, not the specification, and the wrapper owns making whatever
+   is behind it work smoothly with the system's elements — pull-paced delivery into bounded queues
+   with backpressure, checkpoint pairing, drop recovery.
