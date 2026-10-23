@@ -101,9 +101,6 @@ that would foreclose one of these gets weighed against it explicitly.
   lane" — so per-key can arrive without a surface change.
 - **Snapshotting** on the management role. Seam: the management interface is designed to grow;
   checkpoint and stream-naming machinery stays snapshot-agnostic rather than assuming full replay.
-- **Persistent / competing-consumer subscriptions** as a consuming-role capability. Seam: the
-  consuming contracts don't assume every subscription is checkpoint-owned by the consumer; delivery
-  envelopes can carry an ack handle later.
 - **Process managers / sagas** over the async contracts. Seam: correlation/causation stay on every
   message; command dispatch and subscriptions stay composable from library code, not host magic.
 - **Scheduled / delayed commands** (`LaterService`'s successor). Seam: the timeout bus machinery
