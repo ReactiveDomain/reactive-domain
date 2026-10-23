@@ -369,6 +369,21 @@ successive pool and GC improvements — compounding the standard-primitives deci
 changing anything. Single-targeting also halves the CI matrix and removes the silent net8-testhost
 trap.
 
+**What .NET 11 specifically adds for async / tasks / channels** (as of its release candidates;
+GA expected 2026-11): the one material item is **runtime async** — suspension and resumption
+managed by the runtime instead of compiler-generated state machines. In 11 it no longer needs the
+opt-in flag on a net11 project (though it remains labeled a preview feature), the runtime libraries
+are themselves compiled with it, the JIT produces runtime-async versions of synchronous
+task-returning methods, and continuations skip `ExecutionContext` capture when no ambient state is
+in use — which directly discounts the AsyncLocal-flow-cost concern under mechanism alternatives,
+and runtime-managed frames give materially better async stack traces, recovering some of the
+diagnosability the dedicated threads had. `Task` and `System.Threading.Channels` gain no public
+API of consequence in 11: every primitive this design stands on (bounded channels and `FullMode`,
+prioritized unbounded channels, `Task.WhenEach`) is complete on net10. So 11's pull for this design
+is performance headroom and diagnostics from runtime async — still a preview-labeled feature even
+in 11 — plus the AOT-side reasons referenced from decision 5, not any capability the design
+requires.
+
 Supporting web apps for UI is a named consumer profile, and it promotes three unexplored items to
 requirements rather than options:
 
@@ -556,6 +571,8 @@ problem/option/constraint above or is recorded as out of scope with a reason.
    population for the two years until the next LTS — so jumping to 11 pays only if something the
    design needs (runtime async maturing, a C# 15 capability) lands there, and multi-targeting
    `net10.0;net11.0` remains available later as an additive move rather than a floor decision now.
+   AOT and the related platform work are additional reasons to consider 11; their detail lives in
+   the AOT item under unexplored areas, not here.
 6. **The read side moves to channels, with backpressure at the wrapper level, for every backend.**
    The model queue's substrate changes from the custom dedicated-thread `QueuedHandler` to a
    bounded single-reader channel — the ordering machinery ports intact — and each wrapper
