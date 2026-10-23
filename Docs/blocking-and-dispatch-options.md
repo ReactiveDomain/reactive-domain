@@ -408,6 +408,52 @@ requirements rather than options:
   update inside the request's trace. UI push (Blazor / SignalR) rides `SubscribeToDelivery` as a
   consumer pattern, not framework work.
 
+#### The gesture → command → event pipeline
+
+The write path stage by stage under the decided design, with the open calls each stage exposes:
+
+- **Gesture → `SendAsync`.** UI boundaries (requests, Blazor circuits) are pool-thread contexts, so
+  the async send is the only correct entry; the token comes from `RequestAborted` or component
+  disposal. Open: admission control — a bounded command lane with `FullMode.Wait` queues a gesture
+  flood at the door (senders await space) instead of growing unbounded in-flight state, composing
+  with constraint 10.
+- **Dispatch → ack.** Ack at pickup is a UI-renderable signal ("working" vs "done"), not just
+  protocol. Open: whether the framework exposes it cheaply — the tracker already observes it.
+- **Handler.** Async contract; aggregate via the async repository; `SaveAsync` is the commit.
+  **Cancellation is pre-commit only**: the token is honored up to the log commit, and once
+  `SaveAsync` succeeds the events are facts — the response is `Success` even if the token fired
+  during the append; a handler never reports `Canceled` after commit. Falls out of constraint 1.
+- **Response → UI.** `SendAsync` returns the response rather than throwing (`Fail` carries the
+  exception): the error surface is data, not control flow.
+- **Event → UI confirmation.** `Success` does not mean the read model shows the change.
+  Read-your-writes: `SendAsync` → `Success` → await the read model reaching the commit position
+  (the checkpoint / `WaitForCatchUp` machinery, already settled). Open: whether `Success` carries
+  the write position so that pattern is a one-liner.
+- **Tracker scale.** One TCS plus timeout messages per in-flight command was sized for serialized
+  dispatch; concurrent dispatch at per-gesture rates is where the pooled `IValueTaskSource` work
+  lands (constraint 11).
+
+#### The sync bridge, precisely
+
+A sync bridge is any place a synchronous contract is satisfied by blocking on the async
+implementation beneath it. After the decided changes exactly three remain, all at consumer entry
+points: the sync connection methods on the gRPC wrapper (`GetAwaiter().GetResult()` over the async
+client), sync `Send` / `TrySend` (the sender parks on the tracker's task), and a sync producer's
+blocking write to a bounded lane. Two distinct risks:
+
+- **Starvation is a population risk**: bridges on pool threads at scale compete with the
+  completions they await. With RD's internals never bridging, the population is the consumer's
+  un-migrated call sites — self-blocking, except in web apps where callers are pool threads en
+  masse, which is what the analyzer diagnostic is for.
+- **Deadlock is a context risk**: blocking on a task whose continuation captured the blocked
+  context. Blazor Server circuits have a `SynchronizationContext`, so a sync `Send` on a circuit
+  thread deadlocks if any await in the chain captured it. The defense is a **library-wide
+  `ConfigureAwait(false)` invariant** (analyzer-enforced), which makes every bridge deadlock-free
+  by construction and leaves only the throughput risk.
+
+Bridge rules: it exists for compat; it is never on a framework-internal path; it never captures
+context; the analyzer flags it from async-capable call sites.
+
 #### Residual blocking under the decided design — and why stealing is not built
 
 Work stealing is inherited, not built: non-affine work is taken by any free worker, workers are
