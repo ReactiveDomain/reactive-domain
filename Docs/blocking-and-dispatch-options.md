@@ -43,6 +43,10 @@ Amplifiers:
 - `StreamStoreRepository.GetById` pages 500 events per blocking RPC: one aggregate load is N
   sequential parked waits, all inside whatever thread the command handler holds.
 
+This is the canonical sync-over-async thread-pool starvation mode — the failure the "don't block on
+async code" guidance exists for. The known remedy is async end-to-end on the blocking path; a
+dedicated scheduler for the bridges only raises the ceiling.
+
 ### Pinning — command handlers and senders hold threads for the full round trip
 
 `IHandleCommand<T>.Handle` is synchronous. A handler performing a long external query (another
@@ -55,6 +59,10 @@ the query's full duration:
 - The sender side blocks symmetrically: `Send` / `TrySend` sit in a blocking wait on the response
   task, so callers on pool threads (e.g. ASP.NET requests) park one pool thread per in-flight
   command. `SendAsync` frees the sender, but nothing frees the handler.
+
+This is the thread-per-operation model that promises/futures and `async`/`await` were built to
+replace: concurrency is capped at thread count because every in-flight operation owns a waiter. The
+known remedy is making the waiter free — a continuation instead of a thread.
 
 Starvation and pinning couple: a handler loading an aggregate over gRPC is a dedicated queue thread
 blocked on pool-thread completions. When starvation exhausts the pool, commands stall queue-wide.
@@ -74,6 +82,18 @@ work stealing and no rebalancing:
 Note that non-affine messages have no ordering contract today: two messages published back-to-back
 round-robin to different queues and can already be handled out of order. Letting any free worker
 take them loses nothing.
+
+This is not a new problem; it has a solution lineage. Head-of-line blocking is the core queuing
+problem of staged event-driven architectures (SEDA): a stage with its own queue and its own threads
+stalls on one slow item while capacity elsewhere idles. The responses, in historical order, are the
+options on this table: work-stealing schedulers, which let idle capacity take queued work (Cilk,
+the .NET thread pool's work-stealing deques), and then the standardized async models — promises /
+futures, `Task`, `async`/`await` — which dissolve the problem's premise by making the *waiter*
+cheap: a continuation parked on a promise occupies no lane and no thread, so there is no line to
+block the head of. `MultiQueuedHandler` is a SEDA stage with static partitioning and neither
+remedy; the two options below are those two remedies, applied in lineage order — competing
+consumers is the stealing step, channels + pool workers with async handlers is the
+promises step.
 
 ## Constraints — the valid solution space
 
