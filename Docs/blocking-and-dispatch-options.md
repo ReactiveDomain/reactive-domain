@@ -170,7 +170,13 @@ Any design must respect all of these.
    the model's `Subscriptions` task instead of stalling silently. Connection-level restart
    (recreating the wrapper and re-establishing every subscription on it) has no machinery yet —
    tracked under unexplored areas.
-10. **Async style (per review guidance):** `ExceptionDispatchInfo` when transferring captured
+10. **Nothing is dropped without very explicit consumer opt-in.** The `Drop*` full modes are never
+    a default anywhere: a queue's defaults are backpressure (`Wait`) or unbounded, and loss is a
+    deliberate, visible choice — a distinct type or an explicit configuration a consumer writes,
+    the posture `QueuedHandlerDiscarding` already models today. On lanes carrying stream
+    deliveries, dropping is not opt-in-able at all: a dropped event is a silent gap in a read
+    model, which no consumer can mean.
+11. **Async style (per review guidance):** `ExceptionDispatchInfo` when transferring captured
    exceptions across a boundary; `task.GetAwaiter().GetResult()` over `task.Result` at blocking
    bridges; pooled `IValueTaskSource` for internal single-awaiter sources (e.g. the per-command
    response source in `CommandTracker`); public async members return `Task`, since library
@@ -220,7 +226,7 @@ Points where the async surface should not just mirror V1, each needing a worked 
 - **`TryGetByIdAsync` cannot use `out`.** Shape options: `Task<TAggregate?>` with null-as-missing,
   or a result record. Nullable return reads cleanest against the existing `NotNullWhen` pattern's
   intent.
-- **Returns are `Task`, not `ValueTask`** (constraint 10): the surface is public and consumers may
+- **Returns are `Task`, not `ValueTask`** (constraint 11): the surface is public and consumers may
   multi-await; pooling stays internal.
 
 #### The three-part split: consuming, writing, management
