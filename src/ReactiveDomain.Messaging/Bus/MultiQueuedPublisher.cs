@@ -189,15 +189,8 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 			response = null;
 			return;
 		}
-		try {
-			//blocking caller until result is set 
-			response = tcs.Task.Result;
-		} catch (AggregateException aggEx) {
-			if (aggEx.InnerException != null) {
-				throw aggEx.InnerException;
-			}
-			throw;
-		}
+		//blocking caller until result is set; GetResult rethrows the tracker's exception with its stack intact
+		response = tcs.Task.GetAwaiter().GetResult();
 	}
 
 	/// <summary>
