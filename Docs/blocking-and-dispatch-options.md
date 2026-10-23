@@ -141,7 +141,19 @@ Any design must respect all of these.
 7. **Dependency order: the persistence async surface lands before pool-scheduled dispatch.**
    Moving handler execution onto the thread pool while the wrapper still starves that pool
    transfers the failure, not the fix.
-8. **Async style (per review guidance):** `ExceptionDispatchInfo` when transferring captured
+8. **Read-model delivery is already absorbed; do not redesign it.** The queue funneling (one
+   `QueuedHandler` per model; pumps enqueue and release; handlers single-threaded on the model's
+   own thread) is the easy part. The work that actually absorbed async delivery is the machinery
+   above it: **read-model dependencies** (`RelayTo` — model-to-model relays with source checkpoints
+   carried through the target's queue), **snapshotting** (the capture barrier — a consistent cut
+   with checkpoints that name it, fenced against starts and attaches racing the capture), and the
+   **read → subscription transition** (catch-up reads handing off to live listeners with
+   sentinel-sequenced `IsLive`/`OnceLive`, generations against abandoned streams, resume-from-
+   version on drops, drain-on-dispose). A model queue is an affinity lane of one, which is the
+   correct shape. Two scoped exceptions remain in play elsewhere: raw `StreamListener.EventStream`
+   consumers opt out of all of it by construction, and the model queue is unbounded — the same
+   backpressure gap as the dispatch queues, tracked once under unexplored areas.
+9. **Async style (per review guidance):** `ExceptionDispatchInfo` when transferring captured
    exceptions across a boundary; `task.GetAwaiter().GetResult()` over `task.Result` at blocking
    bridges; pooled `IValueTaskSource` for internal single-awaiter sources (e.g. the per-command
    response source in `CommandTracker`); public async members return `Task`, since library
@@ -191,7 +203,7 @@ Points where the async surface should not just mirror V1, each needing a worked 
 - **`TryGetByIdAsync` cannot use `out`.** Shape options: `Task<TAggregate?>` with null-as-missing,
   or a result record. Nullable return reads cleanest against the existing `NotNullWhen` pattern's
   intent.
-- **Returns are `Task`, not `ValueTask`** (constraint 8): the surface is public and consumers may
+- **Returns are `Task`, not `ValueTask`** (constraint 9): the surface is public and consumers may
   multi-await; pooling stays internal.
 
 #### Combined interface vs. separate interfaces vs. separate wrappers
@@ -288,10 +300,10 @@ problem/option/constraint above or is recorded as out of scope with a reason.
 
 ### Persistence side
 
-- **Subscription establishment and the pump model.** `EnsureEstablished` blocks up to 30s per
-  subscribe; an async subscribe variant has not been designed. The pump delivers `eventAppeared` on
-  pool threads — whether the async surface should offer an async delivery contract
-  (`Func<RecordedEvent, Task>`) or keep sync callbacks and leave yielding to the consumer.
+- **Subscription establishment.** `EnsureEstablished` blocks up to 30s per subscribe; an async
+  subscribe variant has not been designed. Delivery itself is settled for read models (see
+  constraint 8); the open piece is whether the connection surface also offers an async delivery
+  contract (`Func<RecordedEvent, Task>`) for consumers outside the read-model machinery.
 - **Internal caller migration map.** Which of RD's own call sites (`StreamReader`,
   `StreamListener`, `ReadModelBase` startup/catch-up, `CorrelatedStreamStoreRepository`) move to
   the async path, in what order, and which are stuck sync because a V1 contract above them is sync.
