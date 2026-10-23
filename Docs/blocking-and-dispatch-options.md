@@ -10,8 +10,8 @@ through.
 
 ## The mechanism
 
-All three problems below are one mechanism at different layers: **threads parked waiting on
-completions that themselves need threads.** The KurrentDB gRPC client completes every operation on
+The three problems — **starvation**, **pinning**, and **head-of-line blocking** — are one mechanism
+at different layers: **threads parked waiting on completions that themselves need threads.** The KurrentDB gRPC client completes every operation on
 the .NET thread pool (HTTP/2 frame processing, response continuations). Anything that blocks a
 thread waiting for one of those completions is consuming the resource the completion needs. Under
 load, parked callers exhaust the pool, the completions that would release them cannot be scheduled,
@@ -26,7 +26,7 @@ protection.
 
 ## Problems
 
-### P1 — the gRPC wrapper is sync-over-async on every operation
+### Starvation — the gRPC wrapper blocks the pool its completions need
 
 `GrpcConnectionWrapper` blocks on every call:
 
@@ -43,11 +43,11 @@ Amplifiers:
 - `StreamStoreRepository.GetById` pages 500 events per blocking RPC: one aggregate load is N
   sequential parked waits, all inside whatever thread the command handler holds.
 
-### P2 — command handlers and senders pin threads for the full round trip
+### Pinning — command handlers and senders hold threads for the full round trip
 
 `IHandleCommand<T>.Handle` is synchronous. A handler performing a long external query (another
-service, a projection query, an aggregate load through P1) holds its thread for the query's full
-duration:
+service, a projection query, an aggregate load through the starving wrapper) holds its thread for
+the query's full duration:
 
 - With publish queues, the handler holds a dispatcher queue thread — dedicated, so not pool
   starvation, but it serializes that queue: every command behind it stalls and can hit `AckTimeout`
@@ -56,10 +56,10 @@ duration:
   task, so callers on pool threads (e.g. ASP.NET requests) park one pool thread per in-flight
   command. `SendAsync` frees the sender, but nothing frees the handler.
 
-P1 and P2 couple: a handler loading an aggregate over gRPC is a dedicated queue thread blocked on
-pool-thread completions. When the pool is exhausted by P1, commands stall queue-wide.
+Starvation and pinning couple: a handler loading an aggregate over gRPC is a dedicated queue thread
+blocked on pool-thread completions. When starvation exhausts the pool, commands stall queue-wide.
 
-### P3 — queue assignment is load-oblivious and permanent
+### Head-of-line blocking — queue assignment is load-oblivious and permanent
 
 `MultiQueuedHandler.Publish` pins every message to a queue at publish time: `IQueueAffineMessage`
 by `QueueId` hash (deliberate), everything else by a round-robin counter (arbitrary). There is no
@@ -99,8 +99,8 @@ Any design must respect all of these.
 6. **Multi-targeting is `net8.0;net10.0`**, so default interface members are available as a
    non-breaking way to grow an interface.
 7. **Dependency order: the persistence async surface lands before pool-scheduled dispatch.**
-   Moving handler execution onto the thread pool while P1 still starves that pool transfers the
-   failure, not the fix.
+   Moving handler execution onto the thread pool while the wrapper still starves that pool
+   transfers the failure, not the fix.
 8. **Async style (per review guidance):** `ExceptionDispatchInfo` when transferring captured
    exceptions across a boundary; `task.GetAwaiter().GetResult()` over `task.Result` at blocking
    bridges; pooled `IValueTaskSource` for internal single-awaiter sources (e.g. the per-command
@@ -109,7 +109,7 @@ Any design must respect all of these.
 
 ## Options
 
-### P1 — native async persistence surface
+### Starvation — native async persistence surface
 
 | Option | Shape | Trade-off |
 |---|---|---|
@@ -160,7 +160,7 @@ Three postures for how sync and async relate, and where each one bites:
 
 | | Combined interface (both member sets on one contract) | Sibling interfaces, one wrapper implements both | Async wrapper + sync adapter (separate objects) |
 |---|---|---|---|
-| Who can exist | Every implementation must ship both; a natively-async store is forced to carry blocking bridges — P1 in the type system | Sync-only local stores and async-only stores both valid | Same as sibling interfaces |
+| Who can exist | Every implementation must ship both; a natively-async store is forced to carry blocking bridges — starvation in the type system | Sync-only local stores and async-only stores both valid | Same as sibling interfaces |
 | Bridge visibility | Hidden inside the object; sync calls look native, cost a parked thread | Hidden, but injection points declare which surface they use | Structural: bridging lives in one named adapter, visible at construction |
 | Ownership / lifetime | One object, one `Close()` | One object, one `Close()` | Split identity over one client: an owner rule is required or connections silently double |
 | Mixed-mode cutover | One reference, migrate call-site by call-site | Same | Half-migrated components need both injected; "one connection" becomes DI configuration |
@@ -173,7 +173,7 @@ choices — refactoring from one to the other never touches a consumer. This req
 interface to be a sibling of `IStreamStoreConnection`, not derive from it: inheritance would
 remake the combined interface's foreclosure with extra steps.
 
-### P2 — async command handlers
+### Pinning — async command handlers
 
 - `IHandleCommandAsync<T>` returning `Task<CommandResponse>`, with a `CommandHandler` variant that
   acks on the dispatch thread and awaits the handler without holding it.
@@ -187,12 +187,12 @@ remake the combined interface's foreclosure with extra steps.
   prevent. Detection must move to `AsyncLocal` (or the contract must change deliberately); this
   interacts with constraint 4 and needs a decided answer, not an accident.
 
-### P3 — dispatch and work distribution
+### Head-of-line blocking — dispatch and work distribution
 
 | Option | Shape | Trade-off |
 |---|---|---|
-| Competing consumers (minimal) | One shared queue, N dedicated threads, for non-affine messages; affine messages keep hashed queues | Work-stealing's effect without the machinery; small and self-contained; no public surface change. Leaves P2 untouched — threads still pinned by slow handlers. |
-| Channels + pool workers (convergent) | `Channel<IMessage>` per affinity key for serialized lanes; non-affine work scheduled on pool workers; async handlers compose directly | Resolves P2 and P3 in one design: the pool does the stealing, an awaiting worker holds no thread, dedicated threads stop being the unit of dispatch. Largest change; gated on P1 by constraint 7. |
+| Competing consumers (minimal) | One shared queue, N dedicated threads, for non-affine messages; affine messages keep hashed queues | Work-stealing's effect without the machinery; small and self-contained; no public surface change. Leaves pinning untouched — threads still held by slow handlers. |
+| Channels + pool workers (convergent) | `Channel<IMessage>` per affinity key for serialized lanes; non-affine work scheduled on pool workers; async handlers compose directly | Resolves pinning and head-of-line blocking in one design: the pool does the stealing, an awaiting worker holds no thread, dedicated threads stop being the unit of dispatch. Largest change; gated on the starvation fix by constraint 7. |
 
 #### Iterating the channels + pool workers design
 
@@ -232,7 +232,7 @@ internals in place (every consumer gets the new behavior; bigger blast radius un
 
 ## Open questions
 
-1. **Packaging for P2/P3** — new types alongside, or in-place rework.
+1. **Packaging for the dispatch redesign** — new types alongside, or in-place rework.
 2. **Inline nested-send contract under async** — `AsyncLocal` detection preserving today's
    guarantee, or a deliberately revised contract.
 
@@ -294,18 +294,20 @@ problem/option/constraint above or is recorded as out of scope with a reason.
 
 ## Decisions
 
-1. **P1 surface shape: new `*Async` interfaces** (`IStreamStoreConnectionAsync`, an async
+1. **The starvation fix is new `*Async` interfaces** (`IStreamStoreConnectionAsync`, an async
    repository contract), not DIMs on the V1 interfaces. Consumers generally use RD's
    implementations rather than implementing the interfaces themselves, so the DIM advantage (no
    implementor breaks) buys little, and a separate interface is the cleaner capability signal — a
    component that needs async can require it in its signature instead of `is`-checking. The async
    interfaces are **siblings** of the V1 interfaces, not derived from them (see the
-   combined-vs-separate analysis under P1): inheritance or a combined interface would force every
-   async implementation to carry blocking bridges and foreclose the sync-adapter posture.
+   combined-vs-separate analysis under the starvation options): inheritance or a combined interface
+   would force every async implementation to carry blocking bridges and foreclose the sync-adapter
+   posture.
 2. **Sync and async are supported concurrently, as a requirement, not a courtesy.** Projects
    cutting over run mixed for extended periods, and projects on sync local backing stores may never
    cut over. The gRPC wrapper implements both surfaces on one connection instance; the sync surface
    is not deprecated. A sync-only implementation (a local backing store) stays fully valid by
    implementing only the V1 interfaces.
 3. **The TCP wrapper is legacy.** `EventStoreConnectionWrapper` does not get the async surface;
-   async is gRPC-forward. Its dedicated-reactor-thread model also means it does not exhibit P1.
+   async is gRPC-forward. Its dedicated-reactor-thread model also means it does not starve the
+   pool.
