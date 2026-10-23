@@ -501,6 +501,21 @@ problem/option/constraint above or is recorded as out of scope with a reason.
   Still to work: exact metric/span names, where envelopes get timestamped, what `Idle` becomes for
   tests (counter equality vs a drained-sentinel await), and whether `QueueStatsCollector` stays as
   a shim over the meters.
+  The runtime-async targeting decision adds four tracing consequences:
+  - *Trace context must travel on the message, not ambiently.* `Activity.Current` is `AsyncLocal`,
+    and runtime async elides `ExecutionContext` capture only when no ambient state is in use — a
+    flowed ambient Activity re-buys the capture cost on every await it crosses. Propagating the
+    `ActivityContext` in the message envelope (RD's own "it travels on the message" rule) and
+    starting a span at dequeue keeps the hot path elision-eligible, and is required across channel
+    hand-offs anyway, where `AsyncLocal` never flowed.
+  - *Spans scope to handler execution*, opened at dequeue with the envelope's parent, closed when
+    the handler completes — ambient only inside that scope.
+  - *Stack shapes differ between the builds* — runtime-managed frames on net11 (cleaner, no
+    `MoveNext` noise), state-machine frames on net10. Nothing may assert on stack text, and support
+    docs see two regimes; the EDI guidance is unaffected (it preserves whichever stack exists).
+  - *Tooling maturity is a watch item*: in-box diagnostics (`dotnet-trace`, `dotnet-counters`,
+    `Meter`/`ActivitySource`) understand runtime async; third-party APM agents may not yet — the
+    net10 asset doubles as the classically-shaped fallback for consumers whose tooling lags.
 - **Mechanism alternatives.** `System.Threading.Channels` is assumed; TPL Dataflow and a custom
   scheduler have not been weighed, nor has `ExecutionContext`/`AsyncLocal` flow cost through the
   dispatch path.
@@ -565,12 +580,14 @@ problem/option/constraint above or is recorded as out of scope with a reason.
    boundary is the vehicle for the floor change: consumers not ready for it stay on the current
    major, which keeps the drop inside the additive/opt-in posture (constraint 5) at the release
    level. The floor is net10.0 (LTS through Nov 2028); .NET 8 support ends 2026-11-10, so the cost
-   to consumers is a move they must make regardless. The packages **multi-target
-   `net10.0;net11.0`**: TFM compatibility is one-way, so a net11-only package would exclude every
-   net10 consumer, while multi-targeting gives each consumer its best match — and the net11 build
-   exists precisely to use the preview features, runtime async first (a net10-built assembly in a
-   net11 app gets the 11 runtime and BCL ambiently, but only a net11-compiled build gets
-   runtime-async codegen in its own methods). On net10 the feature is double-gated — a
+   to consumers is a move they must make regardless. **net11.0 is the lead target, compiled with
+   the `runtime-async` flag set explicitly** — the preview feature is the point, not a bonus — and
+   **net10.0 is the cross-proof and the consumer floor**: the packages multi-target
+   `net10.0;net11.0` (TFM compatibility is one-way, so a net11-only package would exclude every
+   net10 consumer), and the full test suite runs on net10 every build to keep proving the identical
+   source works under state-machine codegen as well as runtime async. A net10-built assembly in a
+   net11 app gets the 11 runtime and BCL ambiently, but only the net11-compiled build gets
+   runtime-async codegen in its own methods. On net10 the feature is double-gated — a
    `runtime-async=on` build flag plus `DOTNET_RuntimeAsync=1` in every consuming process, CoreCLR
    only, with a BCL not compiled for it — so it cannot ship in the net10 asset, but it serves as a
    development A/B lever (same code, flag on and off) ahead of 11. The CI matrix stays two jobs,
