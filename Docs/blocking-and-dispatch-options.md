@@ -150,9 +150,11 @@ Any design must respect all of these.
    **read → subscription transition** (catch-up reads handing off to live listeners with
    sentinel-sequenced `IsLive`/`OnceLive`, generations against abandoned streams, resume-from-
    version on drops, drain-on-dispose). A model queue is an affinity lane of one, which is the
-   correct shape. Two scoped exceptions remain in play elsewhere: raw `StreamListener.EventStream`
-   consumers opt out of all of it by construction, and the model queue is unbounded — the same
-   backpressure gap as the dispatch queues, tracked once under unexplored areas.
+   correct shape. Consuming the low-level constructs directly (raw `StreamListener.EventStream`,
+   connection subscribe callbacks) is advanced mode: the consumer owns their threading and
+   ordering, and the framework owes them the documented behavior, not protection. The one edge
+   still in play is the unbounded model queue — the same backpressure gap as the dispatch queues,
+   tracked once under unexplored areas.
 9. **Async style (per review guidance):** `ExceptionDispatchInfo` when transferring captured
    exceptions across a boundary; `task.GetAwaiter().GetResult()` over `task.Result` at blocking
    bridges; pooled `IValueTaskSource` for internal single-awaiter sources (e.g. the per-command
@@ -301,9 +303,9 @@ problem/option/constraint above or is recorded as out of scope with a reason.
 ### Persistence side
 
 - **Subscription establishment.** `EnsureEstablished` blocks up to 30s per subscribe; an async
-  subscribe variant has not been designed. Delivery itself is settled for read models (see
-  constraint 8); the open piece is whether the connection surface also offers an async delivery
-  contract (`Func<RecordedEvent, Task>`) for consumers outside the read-model machinery.
+  subscribe variant has not been designed. Delivery is settled: read models absorb it
+  (constraint 8), and direct subscribe callbacks are advanced mode — they stay sync, and the
+  consumer owns yielding. No async delivery contract is owed.
 - **Internal caller migration map.** Which of RD's own call sites (`StreamReader`,
   `StreamListener`, `ReadModelBase` startup/catch-up, `CorrelatedStreamStoreRepository`) move to
   the async path, in what order, and which are stuck sync because a V1 contract above them is sync.
