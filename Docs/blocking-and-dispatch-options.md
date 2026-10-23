@@ -536,6 +536,22 @@ problem/option/constraint above or is recorded as out of scope with a reason.
     mystery latency; write-wait duration (call → completion of `WriteAsync`) makes engagement a
     first-class signal distinguishing "full" from "slow", and `ItemDropped` feeds the drop counter
     under the `Drop*` modes.
+  The patterns those two impacts resolve to:
+  - *Lanes are only constructed instrumented.* One framework-owned wrapper pairs the write side
+    (envelope stamp, counters, write-wait) with the drain side (queue latency, handler duration,
+    span). The wrapper is the lane type, not optional dressing on a raw channel.
+  - *Names come from the OTel messaging semantic conventions* (`messaging.system`,
+    `messaging.destination.name`, `messaging.operation`, `<lane> process` spans) over the BCL
+    `ActivitySource`/`Meter` — conventions are attribute names, not a package dependency — so every
+    APM backend renders RD lanes like any queue system, with no invented vocabulary.
+  - *Liveness is emitted, never discovered*: per-lane depth and time-since-last-dequeue gauges,
+    alerting on "depth > 0 and dequeue-age growing" (stalled, not idle) — `QueueMonitor` reborn on
+    metrics. Spans wrap processing only, never the idle `ReadAsync` wait; a hang appears in traces
+    only as absence, so the gauge is the detector and exemplars link it to the last completed
+    trace.
+  - *Forensics*: `dotnet-dump`/`dumpasync` for parked task chains (the thread-dump successor),
+    `dotnet-counters` live, `dotnet-trace` sampled; consumer-side export through the OTel
+    collector.
 - **Mechanism alternatives.** `System.Threading.Channels` is assumed; TPL Dataflow and a custom
   scheduler have not been weighed, nor has `ExecutionContext`/`AsyncLocal` flow cost through the
   dispatch path.
