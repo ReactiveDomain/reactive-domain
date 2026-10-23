@@ -142,9 +142,9 @@ Any design must respect all of these.
    beyond compiling, existing consumers keep the *runtime behavior* they have — concurrency,
    scheduling, and ordering characteristics change only where a consumer opts in. Internal rework
    that preserves observable behavior remains fair game.
-6. **Multi-targeting is `net8.0;net10.0`**, so default interface members are available as a
-   non-breaking way to grow an interface. Moving the floor to net10.0-only with this shift is on
-   the table (.NET 8 support ends 2026-11-10) — see the platform-floor section under options.
+6. **net8.0 is out for this design (decision 5).** The design assumes a net10.0 floor; the repo's
+   target list drops net8.0 when this work lands. See the platform-floor section under options for
+   what the floor buys and the net11 question.
 7. **Dependency order: the persistence async surface lands before pool-scheduled dispatch.**
    Moving handler execution onto the thread pool while the wrapper still starves that pool
    transfers the failure, not the fix.
@@ -258,7 +258,7 @@ that want one object.
 
 #### The read side: channels under the model, backpressure in the wrapper
 
-Decision 5's shape, worked through the existing machinery:
+Decision 6's shape, worked through the existing machinery:
 
 - **The model queue ports intact.** Everything `ReadModelBase` guarantees rides on one FIFO with a
   single consumer — sentinels, generations, capture barriers, relays, and checkpoint-paired
@@ -522,7 +522,17 @@ problem/option/constraint above or is recorded as out of scope with a reason.
    wrapper is the first implementation, not the specification, and the wrapper owns making whatever
    is behind it work smoothly with the system's elements — pull-paced delivery into bounded queues
    with backpressure, checkpoint pairing, drop recovery.
-5. **The read side moves to channels, with backpressure at the wrapper level, for every backend.**
+5. **net8.0 is dropped for this design, shipping as a new major version of RD.** The version
+   boundary is the vehicle for the floor change: consumers not ready for it stay on the current
+   major, which keeps the drop inside the additive/opt-in posture (constraint 5) at the release
+   level. The floor is net10.0 (LTS through Nov 2028); .NET 8 support ends 2026-11-10, so the cost
+   to consumers is a move they must make regardless. Whether
+   the floor is net10 or net11 stays open: net11 is an STS (support to ~mid-2028, ending *before*
+   net10's LTS window) and is not yet GA, and a net11 *floor* would exclude the LTS-sitting consumer
+   population for the two years until the next LTS — so jumping to 11 pays only if something the
+   design needs (runtime async maturing, a C# 15 capability) lands there, and multi-targeting
+   `net10.0;net11.0` remains available later as an additive move rather than a floor decision now.
+6. **The read side moves to channels, with backpressure at the wrapper level, for every backend.**
    The model queue's substrate changes from the custom dedicated-thread `QueuedHandler` to a
    bounded single-reader channel — the ordering machinery ports intact — and each wrapper
    (KurrentDB gRPC; SQLite / Postgres) implements backpressure in its own idiom: pull-pacing into
