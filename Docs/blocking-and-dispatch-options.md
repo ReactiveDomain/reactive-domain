@@ -570,9 +570,12 @@ problem/option/constraint above or is recorded as out of scope with a reason.
    net10 consumer, while multi-targeting gives each consumer its best match — and the net11 build
    exists precisely to use the preview features, runtime async first (a net10-built assembly in a
    net11 app gets the 11 runtime and BCL ambiently, but only a net11-compiled build gets
-   runtime-async codegen in its own methods). The CI matrix stays two jobs, net10/net11 replacing
-   net8/net10, and runtime-async behavioral differences are covered by that matrix rather than
-   discovered by consumers. AOT and the related platform work are additional reasons on the net11
+   runtime-async codegen in its own methods). On net10 the feature is double-gated — a
+   `runtime-async=on` build flag plus `DOTNET_RuntimeAsync=1` in every consuming process, CoreCLR
+   only, with a BCL not compiled for it — so it cannot ship in the net10 asset, but it serves as a
+   development A/B lever (same code, flag on and off) ahead of 11. The CI matrix stays two jobs,
+   net10/net11 replacing net8/net10, and runtime-async behavioral differences are covered by that
+   matrix rather than discovered by consumers. AOT and the related platform work are additional reasons on the net11
    side; their detail lives in the AOT item under unexplored areas, not here.
 6. **The read side moves to channels, with backpressure at the wrapper level, for every backend.**
    The model queue's substrate changes from the custom dedicated-thread `QueuedHandler` to a
