@@ -575,7 +575,10 @@ problem/option/constraint above or is recorded as out of scope with a reason.
    only, with a BCL not compiled for it — so it cannot ship in the net10 asset, but it serves as a
    development A/B lever (same code, flag on and off) ahead of 11. The CI matrix stays two jobs,
    net10/net11 replacing net8/net10, and runtime-async behavioral differences are covered by that
-   matrix rather than discovered by consumers. AOT and the related platform work are additional reasons on the net11
+   matrix rather than discovered by consumers. The two builds share identical source — runtime
+   async is codegen, 11 adds no API this design calls, and the delta is the TFM list and at most a
+   conditioned feature flag — so the second target's cost is CI time, not divergence. AOT and the
+   related platform work are additional reasons on the net11
    side; their detail lives in the AOT item under unexplored areas, not here.
 6. **The read side moves to channels, with backpressure at the wrapper level, for every backend.**
    The model queue's substrate changes from the custom dedicated-thread `QueuedHandler` to a
