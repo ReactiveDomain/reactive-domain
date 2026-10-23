@@ -129,7 +129,9 @@ Any design must respect all of these.
 2. **`IQueueAffineMessage` is an opt-in for when hot-aggregate ordering matters.** Serialization
    per `QueueId` must remain available and strict within a key. It is a contention/throughput knob
    (queueing instead of optimistic-concurrency retries), chosen by the publisher — the default is
-   no affinity and no ordering.
+   no affinity and no ordering. Opting in means accepting the lane's semantics in full, waiting
+   behind other keys sharing the lane included: consumers who opt into affine get what they asked
+   for.
 3. **Read models own their ordering.** The store delivers in log order and `ReadModelBase` gives
    consumers the enforcement they need; the dispatcher does not carry ordering on anyone's behalf.
 4. **The per-command response protocol holds under concurrency**: `AckCommand` at pickup, then
@@ -414,9 +416,11 @@ included in its second. What can still block, exhaustively:
 
 1. **A slow handler serializes its own affinity lane** — the contract the lane exists to provide
    (constraint 2), not a defect.
-2. **Cross-key collateral in a shared modulo-N lane** — the one surviving innocent-bystander case:
-   a hot key stalls other keys hashed to its lane. The remedy if it bites is channel-per-key, never
-   stealing — stolen affine work would break the lane's ordering promise.
+2. **Keys sharing a modulo-N lane wait behind each other** — and that is the documented contract,
+   not a defect to remedy: affinity is an opt-in, and a consumer who opts in gets what they asked
+   for, shared-lane waiting included. Stealing is never the answer (stolen affine work breaks the
+   lane's ordering promise); channel-per-key remains only a possible future semantic change, not
+   something the framework owes.
 3. **A sync handler holds its pool worker** for its duration: bounded by worker count, failing as
    visible queue growth into backpressure, never a deadlock cascade; shrinks as handlers migrate to
    the async contract.
