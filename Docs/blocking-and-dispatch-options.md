@@ -143,7 +143,8 @@ Any design must respect all of these.
    scheduling, and ordering characteristics change only where a consumer opts in. Internal rework
    that preserves observable behavior remains fair game.
 6. **Multi-targeting is `net8.0;net10.0`**, so default interface members are available as a
-   non-breaking way to grow an interface.
+   non-breaking way to grow an interface. Moving the floor to net10.0-only with this shift is on
+   the table (.NET 8 support ends 2026-11-10) — see the platform-floor section under options.
 7. **Dependency order: the persistence async surface lands before pool-scheduled dispatch.**
    Moving handler execution onto the thread pool while the wrapper still starves that pool
    transfers the failure, not the fix.
@@ -356,6 +357,33 @@ remake the combined interface's foreclosure with extra steps.
   drain is `await`-able. In-flight handler tasks at shutdown either get drained (bounded by a
   timeout) or abandoned with their `Fail` published — interacts with `CommandTracker` disposal and
   belongs with the unexplored shutdown item.
+
+### Platform floor and the web-app profile
+
+Dropping net8.0 with this shift is on the table, and is cheap: .NET 8 LTS support ends
+2026-11-10, so the floor moves to net10.0 (LTS through 2028); .NET 11 is an STS and adds little as
+a library floor. What the move opens for this design: `System.Threading.Lock` on the hot locks,
+`params` collections and collection expressions for the append signatures, `Task.WhenEach` for
+await-streams-as-they-drain coordination, and the runtime's direction — experimental runtime async,
+successive pool and GC improvements — compounding the standard-primitives decisions without RD
+changing anything. Single-targeting also halves the CI matrix and removes the silent net8-testhost
+trap.
+
+Supporting web apps for UI is a named consumer profile, and it promotes three unexplored items to
+requirements rather than options:
+
+- **Request threads are pool threads**, so a blocking `Send` from a controller is the starvation
+  scenario verbatim: web consumers need `SendAsync` and the async repository end-to-end, and the
+  analyzer diagnostic stops being a nice-to-have.
+- **Cancellation has its canonical wiring**: `HttpContext.RequestAborted` → the command's token on
+  the async handler contract.
+- **Hosted lifecycle**: RD components as `IHostedService` with graceful shutdown from the host's
+  token — the shutdown/disposal item gains a defined integration target, and the role interfaces
+  register cleanly in `Microsoft.Extensions.DependencyInjection`.
+- **Trace continuity composes for free**: ASP.NET Core auto-instruments requests with `Activity`;
+  a command span parented to `Activity.Current` at `Send` puts every command, event, and read-model
+  update inside the request's trace. UI push (Blazor / SignalR) rides `SubscribeToDelivery` as a
+  consumer pattern, not framework work.
 
 ### Packaging
 
