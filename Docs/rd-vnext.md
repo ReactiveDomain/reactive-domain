@@ -225,6 +225,11 @@ the package for anyone unseen.
    repository-direct as the contract.
    *Sizing:* ~6,200 of ~28,100 production LOC (~22%) plus ~2,000 of test code — Transport alone is
    4,300 LOC and the repo's third-largest project, pure dedicated-thread machinery that would have
-   been the most expensive port and the big external consumer of the old queue types. The cuts are
-   breadth, not depth: Foundation + Messaging + Persistence (~14,200 LOC), which carry the
-   archetype resolution, are untouched.
+   been the most expensive port and the big external consumer of the old queue types. The channel
+   swap removes a further ~790 LOC of hand-rolled queuing in `Messaging/Bus` (`QueuedHandler` and
+   its discarding variant, `MultiQueuedHandler`, the stats collector and monitor; `QueuedSubscriber`
+   keeps its contract and loses its internals) — small by line count but the highest-maintenance
+   kind of code in the repo (idle-poll loops, stop/join timeouts, hand-rolled stats), replaced by
+   BCL channels plus one instrumented-lane wrapper that also carries the observability design. The
+   cuts are breadth, not depth: the archetype resolution in Foundation + Messaging + Persistence
+   is the same problem at the same size.
