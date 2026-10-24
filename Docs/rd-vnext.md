@@ -127,7 +127,7 @@ expose neither capability.
 Real consumers define the keep/cut line better than the package manifest does. Evidence gathered so
 far:
 
-### Greylock (Policy / Identity usage)
+### Consumer A — a production web application (Policy / Identity usage)
 
 **Keeps:** the enforcement core — `PolicyDispatcher` wrapping the main bus with a per-HTTP-command
 permission check; `UserPolicy` built per request (memoized, `EmptyPolicy` fallback); `Role` /
