@@ -223,3 +223,8 @@ the package for anyone unseen.
    major keeps everything for existing consumers. Open within the sliver: whether vNext's
    nested-send resolution reinstates command-path writes for the aggregates or blesses
    repository-direct as the contract.
+   *Sizing:* ~6,200 of ~28,100 production LOC (~22%) plus ~2,000 of test code — Transport alone is
+   4,300 LOC and the repo's third-largest project, pure dedicated-thread machinery that would have
+   been the most expensive port and the big external consumer of the old queue types. The cuts are
+   breadth, not depth: Foundation + Messaging + Persistence (~14,200 LOC), which carry the
+   archetype resolution, are untouched.
