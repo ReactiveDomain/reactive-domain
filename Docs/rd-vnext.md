@@ -122,6 +122,49 @@ KurrentDB. Neither is a target, and nothing in vNext designs around or depends o
 is the read models' job on the client, position is the consumer's to own, and the role interfaces
 expose neither capability.
 
+## Consumer usage evidence — what vNext can cut
+
+Real consumers define the keep/cut line better than the package manifest does. Evidence gathered so
+far:
+
+### Greylock (Policy / Identity usage)
+
+**Keeps:** the enforcement core — `PolicyDispatcher` wrapping the main bus with a per-HTTP-command
+permission check; `UserPolicy` built per request (memoized, `EmptyPolicy` fallback); `Role` /
+`Permission` with the role→permission mapping entirely in consumer code (RD stores role *names*
+only); `UserDTO` solely to construct a `UserPolicy`; `AuthorizationException` → 403. Plus the
+identity aggregates: `PolicyUser` written **directly through the repository** (create, add/remove
+role, deactivate, reactivate) — explicitly not via commands, *because dispatching from inside a
+handler would deadlock* (live consumer evidence for the nested-send problem in the options doc);
+`ApplicationMsgs.CreateApplication` / `CreateRole` once at boot; their own `PolicyUserRM`
+projection; `User` created by a profile resolver and linked to Entra.
+
+**Constructs but never exercises:** `UserSvc`, `PolicySvc` — built at startup, never sent a
+command; all writes go through the repository.
+
+**Does not use:** RD's policy read models (`PolicyUserRm`, `ApplicationRm`, `FilteredPoliciesRM`,
+`UsersRm`, `SubjectsRm` and DTOs — removed on purpose: category reads at boot, in-process only);
+the `Subject` aggregate and `SubjectMsgs` (lockouts / auth attempts — the identity provider owns
+sign-in); the IdentityServer-facing pieces (`Client`, `ClientSvc`, `ClientStore`,
+`ResourcesStore`, `UserStore`, `UserValidation`, `ActiveDirectoryUserSearch`); the `UserMsgs`
+command path, `AddClientScope` / `AddClientRegistration`, application retire/un-retire;
+`PolicyTool.exe` and `es_settings.json` (kept out with `ExcludeAssets`).
+
+### PMA (Policy / Identity usage)
+
+*Survey in progress; to be filled in.*
+
+### Cut candidates the evidence suggests
+
+- The policy read models, `Subject`/`SubjectMsgs`, the IdentityServer-facing pieces, the `UserMsgs`
+  command path, and `PolicyTool` — unused by the consumer that uses the packages most seriously,
+  and several actively excluded or replaced.
+- The service layer (`UserSvc`, `PolicySvc`) in its current shape: consumers write the aggregates
+  through the repository and treat the services as dead weight they must still construct.
+- The write-aggregates-via-commands posture generally: the consumer evidence says repository-direct
+  is the working pattern, and the deadlock that forced it is the nested-send item vNext resolves —
+  worth deciding whether vNext fixes the reason or blesses the workaround.
+
 ## Open questions
 
 1. Which option — or what evidence would decide it (a consumer census? a spike of the adapter?).
