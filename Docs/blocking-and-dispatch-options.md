@@ -451,6 +451,31 @@ The pieces the constraints have already fixed, assembled, with the genuine forks
   This closes open question 1 for the vNext shape; a dual-surface Option A would still need the
   off-by-default-modes variant.
 
+The worker-slot deadlock, worked:
+
+- A fixed worker is a loop task (`ReadAsync` → handler → loop). A handler's `await` frees the
+  *thread* but not the *slot*: the loop cannot return to `ReadAsync` until the handler's task
+  completes, so N workers are N concurrency slots held across awaits.
+- Minimal case, N = 1, deterministic: handler(A) awaits `SendAsync(B)`; B sits in the channel; the
+  only worker is inside A; nobody reads; A never completes. Zero threads blocked, pool idle — the
+  old deadlock starved threads, this one starves slots while every thread is free.
+- General case: N parents concurrently awaiting children that each need a slot — the textbook
+  wait-for cycle through a shared bounded executor, the sync-over-async exhaustion graph
+  reincarnated one level up, and the fixed N has no thread-injection escape valve.
+- Failed outs: semaphore-bounded per-message dispatch is the identical graph; unbounded dispatch
+  breaks the cycle but surrenders bounded concurrency and admission; timeouts downgrade deadlock to
+  mass `ResponseTimeout` — which is what the consumer evidence actually describes. Inline execution
+  is the fix because the parent's await runs the child on its own logical flow: no second slot is
+  requested, so slot count is invariant under nesting, and the child runs before anything the
+  parent published (today's contract).
+- Affine variants: a same-lane nested response-bearing send is always the N = 1 case (one worker by
+  definition), so the inline rule must cover it; cross-lane nesting can cycle pairwise (A→B while
+  B→A) and keeps today's documented queue-affine posture.
+- Detection: invisible to thread dumps by construction (no blocked threads); the lane gauges fire
+  (depth > 0, dequeue-age growing, workers busy) and `dumpasync` shows the chain worker → handler →
+  `SendAsync` await → tracker task. The stall instrumentation specified under observability is this
+  shape's detector.
+
 Forks still open for a ruling: worker-count default (and whether affine lane count N stays the
 `queueCount` knob); whether the tracker IVTS swap is r1 or r2; and confirmation that inline-on-
 `AsyncLocal` is the chosen nested-send answer given its scoped `ExecutionContext` cost.
