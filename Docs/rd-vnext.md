@@ -230,6 +230,10 @@ the package for anyone unseen.
    its discarding variant, `MultiQueuedHandler`, the stats collector and monitor; `QueuedSubscriber`
    keeps its contract and loses its internals) — small by line count but the highest-maintenance
    kind of code in the repo (idle-poll loops, stop/join timeouts, hand-rolled stats), replaced by
-   BCL channels plus one instrumented-lane wrapper that also carries the observability design. The
-   cuts are breadth, not depth: the archetype resolution in Foundation + Messaging + Persistence
-   is the same problem at the same size.
+   BCL channels plus one instrumented-lane wrapper that also carries the observability design. On
+   the r2 / AOT track (decision 1), cutting reflection message registration removes a further ~380
+   LOC (`MessageHierarchy`, the `BootStrap` shims, `CustomConfigLoader`) along with the startup
+   assembly scan and the loaded-after-the-scan fragility — the real work being the source-generated
+   replacement for the derived-type dispatch map that `InMemoryBus` and the subscribers depend on.
+   The cuts are breadth, not depth: the archetype resolution in Foundation + Messaging +
+   Persistence is the same problem at the same size.
