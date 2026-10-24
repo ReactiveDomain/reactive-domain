@@ -409,6 +409,52 @@ requirements rather than options:
   update inside the request's trace. UI push (Blazor / SignalR) rides `SubscribeToDelivery` as a
   consumer pattern, not framework work.
 
+#### The command dispatch shape (proposed)
+
+The pieces the constraints have already fixed, assembled, with the genuine forks marked:
+
+- **Contract.** `IHandleCommandAsync<T>`: `Task<CommandResponse> HandleAsync(T command,
+  CancellationToken ct)`. One handler per command type across both contracts (the existing rule).
+  The async `CommandHandler` wrapper publishes the ack at pickup, awaits the handler, maps a
+  faulted task to `Fail` (same wrapping as a thrown-before-first-await exception — one error
+  surface), and guarantees exactly one response (constraint 4). The token means pre-commit
+  cancellation only. A sync `IHandleCommand<T>` runs on a worker and holds it — supported,
+  documented as the migration state (residual 3).
+- **Lane topology.** One non-affine channel with N fixed worker tasks (bounded concurrency, stable
+  stats, natural idle detection; a worker awaiting a handler holds no thread), plus modulo-N affine
+  channels with one worker each. Capacities default unbounded (today's behavior); bounding is the
+  consumer's opt-in, `Wait` only (constraint 10) — and the bounded write is the admission-control
+  point from the pipeline section.
+- **Lifecycle.** Register tracker → write to lane (admission) → worker dequeues → ack → handler →
+  response → tracker completes → `SendAsync` awaiter resumes. Timeout machinery (`LaterService`,
+  the timeout bus) unchanged and private; `AckTimeout` keeps covering time-in-queue. The tracker's
+  TCS swaps for the pooled `IValueTaskSource` as an internal change, r1 or r2.
+- **Nested sends: the inline rule survives, on `AsyncLocal`.** Fixed workers introduce a new
+  deadlock shape: an awaiting handler releases its thread but not its *worker slot*, so with all
+  workers awaiting nested response-bearing sends, the nested commands starve in the channel. Per-
+  message dispatch bounded by a semaphore has the same shape; unbounded concurrency does not, but
+  violates the bounded-DOP posture. The robust answer is today's: a response-bearing send from
+  inside a handler executes the nested handler inline on the current flow — detection moves from
+  `[ThreadStatic]` to an `AsyncLocal` marker scoped to handler invocation, which now survives
+  `await` and also answers the same-lane affine case. `TrySendAsync` keeps enqueue-and-return.
+  Cost to name: an `AsyncLocal` in use is ambient state, so handler-execution awaits pay
+  `ExecutionContext` capture (forgoing the runtime-async elision there) — the marker is scoped to
+  exactly that window, and nothing else in the design is ambient.
+- **Senders.** `SendAsync` is primary; sync `Send` / `TrySend` remain as the sender-side bridge
+  (block on the tracker task, `ConfigureAwait(false)` invariant making that context-safe).
+- **Consequence for the consumer workaround:** with nested sends working under concurrency, the
+  deadlock that forced repository-direct aggregate writes evaporates. Both postures become valid;
+  repository-direct stays first-class (it is just the repository); nothing needs reinstating.
+- **Packaging resolves inside vNext.** The vNext major *is* the opt-in boundary (per the floor
+  decision), so the dispatcher reworks in place there — `Dispatcher` is the channel implementation,
+  no parallel types — while the current major keeps the thread-per-queue dispatcher unchanged.
+  This closes open question 1 for the vNext shape; a dual-surface Option A would still need the
+  off-by-default-modes variant.
+
+Forks still open for a ruling: worker-count default (and whether affine lane count N stays the
+`queueCount` knob); whether the tracker IVTS swap is r1 or r2; and confirmation that inline-on-
+`AsyncLocal` is the chosen nested-send answer given its scoped `ExecutionContext` cost.
+
 #### The gesture → command → event pipeline
 
 The write path stage by stage under the decided design, with the open calls each stage exposes:
