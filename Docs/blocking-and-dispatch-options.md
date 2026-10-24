@@ -464,10 +464,16 @@ The worker-slot deadlock, worked:
   reincarnated one level up, and the fixed N has no thread-injection escape valve.
 - Failed outs: semaphore-bounded per-message dispatch is the identical graph; unbounded dispatch
   breaks the cycle but surrenders bounded concurrency and admission; timeouts downgrade deadlock to
-  mass `ResponseTimeout` — which is what the consumer evidence actually describes. Inline execution
-  is the fix because the parent's await runs the child on its own logical flow: no second slot is
-  requested, so slot count is invariant under nesting, and the child runs before anything the
-  parent published (today's contract).
+  mass `ResponseTimeout` — which is what the consumer evidence actually describes. Growing the
+  worker pool (injection — cheap, since workers are tasks) also fails: it is reactive where inline
+  is deterministic (a stall of heuristic length, the hill-climbing posture this design exists to
+  escape), a guarantee needs unbounded growth because nesting depth is unbounded (the DOP bound
+  goes soft), it cannot cover affine lanes at all (one worker is what ordering means, so the
+  same-lane case needs inline regardless), and the injector is hand-rolled scheduling machinery of
+  the kind the channel swap just deleted — a mitigation, failing the root-and-branch bar. Inline
+  execution is the fix because the parent's await runs the child on its own logical flow: no second
+  slot is requested, slot count stays exact (one slot = one active call chain at any nesting
+  depth), and the child runs before anything the parent published (today's contract).
 - Affine variants: a same-lane nested response-bearing send is always the N = 1 case (one worker by
   definition), so the inline rule must cover it; cross-lane nesting can cycle pairwise (A→B while
   B→A) and keeps today's documented queue-affine posture.
