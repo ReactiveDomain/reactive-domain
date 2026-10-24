@@ -475,8 +475,11 @@ The worker-slot deadlock, worked:
   slot is requested, slot count stays exact (one slot = one active call chain at any nesting
   depth), and the child runs before anything the parent published (today's contract).
 - Affine variants: a same-lane nested response-bearing send is always the N = 1 case (one worker by
-  definition), so the inline rule must cover it; cross-lane nesting can cycle pairwise (A→B while
-  B→A) and keeps today's documented queue-affine posture.
+  definition), so the inline rule must cover it. Cross-lane nesting can cycle pairwise (A→B while
+  B→A) — and there inline is *unsound*, not just unchosen: running a B-lane command inline on A's
+  flow puts two B-lane commands in flight at once, breaking the serialization B's lane promises.
+  The sound options for that corner are fail-fast cycle detection or today's documented posture;
+  it is also the corner a consumer opts into twice (affine, and mutually-nested affine).
 - Detection: invisible to thread dumps by construction (no blocked threads); the lane gauges fire
   (depth > 0, dequeue-age growing, workers busy) and `dumpasync` shows the chain worker → handler →
   `SendAsync` await → tracker task. The stall instrumentation specified under observability is this
