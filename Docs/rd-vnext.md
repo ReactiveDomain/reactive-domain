@@ -179,9 +179,7 @@ solve with owned transports: gRPC for the store, HTTP/SignalR for UIs, the cloud
 cross-service calls. The concept (bus bridging) is not carried forward; the current major keeps
 the package for anyone unseen.
 
-### Cut candidates the evidence suggests
-
-### Cut candidates the evidence suggests
+### Cut candidates the evidence suggests (decided — see decision 2)
 
 - The policy read models, `Subject`/`SubjectMsgs`, the IdentityServer-facing pieces, the `UserMsgs`
   command path, and `PolicyTool` — unused by the consumer that uses the packages most seriously,
