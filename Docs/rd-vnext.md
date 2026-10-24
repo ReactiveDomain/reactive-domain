@@ -213,3 +213,15 @@ the package for anyone unseen.
    and message discovery; it adds no new reflection and keeps the registry seams open, and the
    reflection-removal / AOT track lands in a later vNext release. The comparison table's AOT row
    describes structural freedom, not V1 scope.
+2. **vNext cuts the unused surface and keeps the useful sliver** (per the consumer usage
+   evidence). Cut: `ReactiveDomain.Transport`; the policy read models and their DTOs; the
+   `Subject` aggregate and `SubjectMsgs`; the IdentityServer-facing pieces; the `UserMsgs` command
+   path with client scope/registration and application retire/un-retire; `PolicyTool` and
+   `es_settings.json`; and the idle service layer (`UserSvc`, `PolicySvc`). Kept — the sliver both
+   consumers' evidence supports: the enforcement core (per-command permission check, `UserPolicy`
+   with role *names* only and the mapping in consumer code, `AuthorizationException` mapping), the
+   identity aggregates (`User`, `PolicyUser`) with boot-time application/role seeding, and the
+   Foundation audit pipe (`currentPolicyUserId` → `AuditRecord` in event metadata). The current
+   major keeps everything for existing consumers. Open within the sliver: whether vNext's
+   nested-send resolution reinstates command-path writes for the aggregates or blesses
+   repository-direct as the contract.
