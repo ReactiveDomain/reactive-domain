@@ -152,7 +152,34 @@ command path, `AddClientScope` / `AddClientRegistration`, application retire/un-
 
 ### PMA (Policy / Identity usage)
 
-*Survey in progress; to be filled in.*
+**Does not reference the Policy or Identity packages at all** — no `ReactiveDomain.Policy`, no
+`ReactiveDomain.IdentityStorage`, direct or transitive (verified in every `project.assets.json`
+and the package cache). PMA references core `ReactiveDomain` 0.18.0, `ReactiveDomain.Testing`,
+and `ReactiveDomain.StreamStore` 0.5.1 with **`ReactiveDomain.StreamStore.Sqlite`** — the SQLite
+backend is a shipping reality, not a plan.
+
+**The one policy idea it uses comes from core, not the Policy package:** the audit pipe. Every
+domain service passes `currentPolicyUserId` into `GetCorrelatedRepository(...)`, and
+`StreamStoreRepository` stamps an `AuditRecord` with that id into each event's metadata; the
+resolver is the logged-in user's Guid from its own identity layer. Writes go repository-direct —
+the same posture as Consumer A, without even the `PolicyUser` aggregate.
+
+**Everything else is its own or remote:** its own `IIdentityProvider` layer (JWT `sub` → stable
+Guid; claims are name/sid/email only), authorization enforced by its cloud backend (HTTP
+401/403 surfaced as client failures), no local permission gate on commands, no role→permission
+model in code at all, and none of the Subject, IdentityServer, read-model, or `PolicyTool`
+machinery.
+
+### Transport
+
+**No surveyed consumer references `ReactiveDomain.Transport`** (PMA's only trace is the DLL
+sitting inside the bundled nupkg; nothing links it). Its job — spanning the in-memory bus across
+processes over the legacy TCP framing — is the SEDA-era answer to a problem vNext's consumers
+solve with owned transports: gRPC for the store, HTTP/SignalR for UIs, the cloud backend for
+cross-service calls. The concept (bus bridging) is not carried forward; the current major keeps
+the package for anyone unseen.
+
+### Cut candidates the evidence suggests
 
 ### Cut candidates the evidence suggests
 
@@ -164,6 +191,11 @@ command path, `AddClientScope` / `AddClientRegistration`, application retire/un-
 - The write-aggregates-via-commands posture generally: the consumer evidence says repository-direct
   is the working pattern, and the deadlock that forced it is the nested-send item vNext resolves —
   worth deciding whether vNext fixes the reason or blesses the workaround.
+- **`ReactiveDomain.Transport`** — referenced by no surveyed consumer; not carried into vNext.
+- **The Policy / Identity packages as currently shaped** — one surveyed consumer uses a subset
+  (enforcement core + aggregates, repository-direct), the other uses none of it; what both share
+  is the **core audit pipe** (`currentPolicyUserId` → `AuditRecord` in event metadata), which lives
+  in Foundation and is the part that provably earns its keep.
 
 ## Open questions
 
