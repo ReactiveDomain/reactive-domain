@@ -12,4 +12,27 @@ public interface IConfiguredConnection {
 	IRepository GetRepository(bool caching = false, Func<Guid>? currentPolicyUserId = null);
 	ICorrelatedRepository GetCorrelatedRepository(IRepository? baseRepository = null, bool caching = false, Func<Guid>? currentPolicyUserId = null);
 
+	/// <summary>Gets a repository that loads and saves without holding a thread while the store answers.</summary>
+	/// <remarks>
+	/// <para>Choose this over <see cref="GetRepository"/> wherever the caller can await. Aggregates move
+	/// freely between the two, so callers can be migrated one at a time.</para>
+	/// <para>It is never a blocking repository in disguise: a <see cref="Connection"/> that does not
+	/// implement both <see cref="IStreamStoreConsumerAsync"/> and <see cref="IStreamStoreWriterAsync"/>
+	/// throws here, before any work is attempted. An implementation of this interface that does not
+	/// provide the member throws the same way.</para>
+	/// </remarks>
+	/// <param name="currentPolicyUserId">Supplies the user id stamped on each saved event.</param>
+	/// <exception cref="NotSupportedException">This connection offers no asynchronous repository; use <see cref="GetRepository"/>.</exception>
+	IRepositoryAsync GetAsyncRepository(Func<Guid>? currentPolicyUserId = null) =>
+		throw new NotSupportedException(
+			$"{GetType().Name} does not provide an asynchronous repository. Use {nameof(GetRepository)}.");
+
+	/// <summary>Gets a correlated repository that loads and saves without holding a thread while the store answers.</summary>
+	/// <remarks>Choose this over <see cref="GetCorrelatedRepository"/> wherever the caller can await.</remarks>
+	/// <param name="baseRepository">The repository to load and save through; defaults to <see cref="GetAsyncRepository"/>.</param>
+	/// <param name="currentPolicyUserId">Supplies the user id stamped on each saved event. Ignored when <paramref name="baseRepository"/> is given.</param>
+	/// <exception cref="NotSupportedException">No <paramref name="baseRepository"/> was given and this connection offers no asynchronous repository; use <see cref="GetCorrelatedRepository"/>.</exception>
+	ICorrelatedRepositoryAsync GetAsyncCorrelatedRepository(
+		IRepositoryAsync? baseRepository = null, Func<Guid>? currentPolicyUserId = null) =>
+		new CorrelatedStreamStoreRepositoryAsync(baseRepository ?? GetAsyncRepository(currentPolicyUserId));
 }

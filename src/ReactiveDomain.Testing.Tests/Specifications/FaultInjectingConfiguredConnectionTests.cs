@@ -40,6 +40,20 @@ public sealed class FaultInjectingConfiguredConnectionTests : IDisposable {
 	}
 
 	[Fact]
+	public async Task async_repositories_fault_too() {
+		var repo = _faulting.GetAsyncRepository();
+		var good = new TestAggregate(Guid.NewGuid());
+
+		await repo.SaveAsync(good);
+		await Assert.ThrowsAsync<InjectedSaveException>(() => repo.SaveAsync(new TestAggregate(_poisonId)));
+		await Assert.ThrowsAsync<InjectedSaveException>(
+			() => _faulting.GetAsyncCorrelatedRepository().SaveAsync(new TestAggregate(_poisonId)));
+
+		Assert.NotNull(await repo.TryGetByIdAsync<TestAggregate>(good.Id));
+		Assert.Null(await repo.TryGetByIdAsync<TestAggregate>(_poisonId));
+	}
+
+	[Fact]
 	public void reads_listeners_and_readers_pass_through() {
 		//seed through the unwrapped connection
 		_inner.GetRepository().Save(new TestAggregate(_poisonId));

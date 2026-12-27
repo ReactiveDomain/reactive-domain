@@ -54,6 +54,15 @@ public sealed class CatchUpConnection(IConfiguredConnection inner) : IConfigured
 		IRepository? baseRepository = null, bool caching = false, Func<Guid>? currentPolicyUserId = null) =>
 		inner.GetCorrelatedRepository(baseRepository, caching, currentPolicyUserId);
 
+	/// <inheritdoc/>
+	public IRepositoryAsync GetAsyncRepository(Func<Guid>? currentPolicyUserId = null) =>
+		inner.GetAsyncRepository(currentPolicyUserId);
+
+	/// <inheritdoc/>
+	public ICorrelatedRepositoryAsync GetAsyncCorrelatedRepository(
+		IRepositoryAsync? baseRepository = null, Func<Guid>? currentPolicyUserId = null) =>
+		inner.GetAsyncCorrelatedRepository(baseRepository, currentPolicyUserId);
+
 	/// <summary>
 	/// Blocks until every listener handed out by <see cref="GetListener"/> has delivered through
 	/// its stream's current end and every read model in <paramref name="readModels"/> is idle

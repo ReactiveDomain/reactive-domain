@@ -7,7 +7,13 @@ using ReactiveDomain.Testing.Messaging;
 // ReSharper disable MemberCanBePrivate.Global
 namespace ReactiveDomain.Testing.EventStore;
 
-public sealed class MockStreamStoreConnection : IStreamStoreConnection {
+/// <summary>An in-memory stream store for tests, offering the synchronous surface and the asynchronous roles over one store.</summary>
+/// <remarks>
+/// The asynchronous members run to completion in memory and hand back a finished task, so there is
+/// nothing to wait for and a token is honoured only if it is already cancelled when the call is made.
+/// </remarks>
+public sealed class MockStreamStoreConnection : IStreamStoreConnection,
+	IStreamStoreConsumerAsync, IStreamStoreWriterAsync, IStreamStoreManagerAsync {
 	private readonly object _readerWriterLock = new();
 	public const string CategoryStreamNamePrefix = "$ce";
 	public const string EventTypeStreamNamePrefix = "$et";
@@ -165,6 +171,39 @@ public sealed class MockStreamStoreConnection : IStreamStoreConnection {
 				WriteToByEventProjection(written);
 			}
 			return new WriteResult(eventStream.Count - 1, lastPosition);
+		}
+	}
+
+	/// <inheritdoc/>
+	public Task<WriteResult> AppendToStreamAsync(string stream, long expectedVersion, IEnumerable<EventData> events,
+		CancellationToken cancellationToken = default) =>
+		Complete(() => AppendToStream(stream, expectedVersion, null, events.ToArray()), cancellationToken);
+
+	/// <inheritdoc/>
+	public Task<StreamEventsSlice> ReadStreamForwardAsync(string stream, long start, long count,
+		CancellationToken cancellationToken = default) =>
+		Complete(() => ReadStreamForward(stream, start, count), cancellationToken);
+
+	/// <inheritdoc/>
+	public Task<StreamEventsSlice> ReadStreamBackwardAsync(string stream, long start, long count,
+		CancellationToken cancellationToken = default) =>
+		Complete(() => ReadStreamBackward(stream, start, count), cancellationToken);
+
+	/// <inheritdoc/>
+	public Task DeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
+		Complete(() => { DeleteStream(stream, expectedVersion); return true; }, cancellationToken);
+
+	/// <inheritdoc/>
+	public Task HardDeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
+		Complete(() => { HardDeleteStream(stream, expectedVersion); return true; }, cancellationToken);
+
+	private static Task<T> Complete<T>(Func<T> operation, CancellationToken cancellationToken) {
+		if (cancellationToken.IsCancellationRequested)
+			return Task.FromCanceled<T>(cancellationToken);
+		try {
+			return Task.FromResult(operation());
+		} catch (Exception ex) {
+			return Task.FromException<T>(ex);
 		}
 	}
 
