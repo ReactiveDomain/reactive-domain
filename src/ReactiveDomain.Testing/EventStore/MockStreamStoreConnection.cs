@@ -14,6 +14,10 @@ namespace ReactiveDomain.Testing.EventStore;
 /// <para>As in KurrentDB, repeating an append with the same event ids at the same expected version writes
 /// nothing and returns the original result. Unlike KurrentDB, an append at
 /// <see cref="ExpectedVersion.Any"/> is never recognised as a repeat and always writes.</para>
+/// <para>Unlike KurrentDB, a hard-deleted stream reads as <see cref="StreamNotFoundSlice"/>, not
+/// <see cref="StreamDeletedSlice"/>, so a repository over this store throws
+/// <see cref="ReactiveDomain.Foundation.AggregateNotFoundException"/> where one over KurrentDB throws
+/// <see cref="ReactiveDomain.Foundation.AggregateDeletedException"/>.</para>
 /// </remarks>
 public sealed class MockStreamStoreConnection : IStreamStoreConnection, IStreamStoreConnectionAsync {
 	private readonly object _readerWriterLock = new();

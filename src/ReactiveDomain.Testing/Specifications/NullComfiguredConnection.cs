@@ -74,4 +74,11 @@ public class NullConfiguredConnection : IConfiguredConnection {
 	public IRepository GetRepository(bool caching = false, Func<Guid>? currentPolicyUserId = null) {
 		return new NullRepository();
 	}
+
+	/// <summary>Gets a <see cref="NullRepository"/>; the parameter is ignored.</summary>
+	public IRepositoryAsync GetAsyncRepository(Func<Guid>? currentPolicyUserId = null) => new NullRepository();
+
+	/// <summary>Gets a <see cref="NullRepository"/>; the parameters are ignored.</summary>
+	public ICorrelatedRepositoryAsync GetAsyncCorrelatedRepository(
+		IRepositoryAsync? baseRepository = null, Func<Guid>? currentPolicyUserId = null) => new NullRepository();
 }
