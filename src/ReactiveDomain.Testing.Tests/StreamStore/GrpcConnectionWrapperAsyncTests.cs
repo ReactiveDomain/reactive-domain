@@ -6,7 +6,7 @@ using static ReactiveDomain.Testing.Tests.StreamStore.ScriptedGrpcStore;
 namespace ReactiveDomain.Testing.Tests.StreamStore;
 
 /// <summary>
-/// Holds the asynchronous roles of <see cref="GrpcConnectionWrapper"/> to its synchronous surface: the
+/// Holds the asynchronous surface of <see cref="GrpcConnectionWrapper"/> to its synchronous surface: the
 /// same store replies must give the same slices and the same exceptions through either.
 /// </summary>
 public sealed class GrpcConnectionWrapperAsyncTests {

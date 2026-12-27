@@ -34,15 +34,20 @@ public interface IRepositoryAsync {
 	/// <remarks>
 	/// <para>The checkpoint means what it does from <see cref="IRepository.Save"/>.</para>
 	/// <para>Until the task completes, raising on the aggregate or saving it again throws
-	/// <see cref="InvalidOperationException"/>. If the save throws, the events stay recorded and it can be
-	/// retried.</para>
-	/// <para>A cancelled save may or may not have reached the store. Saving again settles it: a save that
-	/// had landed makes the second one throw <see cref="WrongExpectedVersionException"/>.</para>
+	/// <see cref="InvalidOperationException"/>.</para>
+	/// <para>A save that throws may still have been written, if the connection was lost or the save cancelled before the
+	/// store answered. The events stay recorded, so save the same instance again, before raising anything
+	/// more. KurrentDB recognises a repeated write and the save completes as if the first had, with the
+	/// events in the stream once. A repeat that overtakes a write still in flight can itself throw a
+	/// timeout; repeat it again.</para>
+	/// <para>If the first save was written, the second throws <see cref="WrongExpectedVersionException"/>
+	/// when more events were raised in between, or when the store cannot recognise a repeated write.
+	/// Reload the aggregate to see what the stream holds.</para>
 	/// </remarks>
 	/// <param name="aggregate">The aggregate whose recorded events to persist.</param>
 	/// <param name="cancellationToken">Stops waiting for the save.</param>
 	/// <returns>The aggregate's stream at the version it has after the save.</returns>
-	/// <exception cref="WrongExpectedVersionException">The stream has moved on since the aggregate was loaded; nothing was written.</exception>
+	/// <exception cref="WrongExpectedVersionException">The stream has moved on since the aggregate was loaded; this call wrote nothing.</exception>
 	/// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
 	Task<StreamCheckpoint> SaveAsync(IEventSource aggregate, CancellationToken cancellationToken = default);
 }

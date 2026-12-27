@@ -132,20 +132,22 @@ public class StreamStoreRepository : IRepository {
 		var streamName = _streamNameBuilder.GenerateForAggregate(aggregate.GetType(), aggregate.Id);
 		if (!aggregate.HasRecordedEvents)
 			return new StreamCheckpoint(streamName, VersionOrNull(aggregate.ExpectedVersion));
-		var commitHeaders = CommitHeaders(aggregate, _getPolicyUserId());
+		var policyUserId = _getPolicyUserId();
 		var expectedVersion = aggregate.ExpectedVersion;
 		var result = default(WriteResult);
 		aggregate.TakeEvents(newEvents => {
-			var eventsToSave = SerializeAll(newEvents, commitHeaders, _eventSerializer);
+			var eventsToSave = UnfinishedSave.Prepare(aggregate, expectedVersion, newEvents,
+				commitId => SerializeAll(newEvents, CommitHeaders(aggregate, commitId, policyUserId), _eventSerializer));
 			result = _streamStoreConnection.AppendToStream(streamName, expectedVersion, null, eventsToSave);
 		});
+		UnfinishedSave.Complete(aggregate);
 		return new StreamCheckpoint(streamName, result.NextExpectedVersion, result.LogPosition);
 	}
 
-	internal static Dictionary<string, object> CommitHeaders(IEventSource aggregate, Guid policyUserId) {
+	internal static Dictionary<string, object> CommitHeaders(IEventSource aggregate, Guid commitId, Guid policyUserId) {
 		var commitHeaders = new Dictionary<string, object>
 		{
-			{CommitIdHeader, Guid.NewGuid() /*commitId*/},
+			{CommitIdHeader, commitId},
 			{AggregateClrTypeNameHeader, $"{aggregate.GetType().FullName},{aggregate.GetType().Assembly.GetName()}"},
 			{AggregateClrTypeHeader, aggregate.GetType().Name}
 		};

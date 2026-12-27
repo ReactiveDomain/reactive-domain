@@ -1,21 +1,18 @@
 // ReSharper disable once CheckNamespace
 namespace ReactiveDomain.Foundation;
 
-/// <summary>Loads and saves aggregates over the asynchronous stream store roles.</summary>
+/// <summary>Loads and saves aggregates over an <see cref="IStreamStoreConnectionAsync"/>.</summary>
 /// <remarks>
-/// It takes the roles rather than an <see cref="IStreamStoreConnection"/>, so it cannot be built over a
-/// connection that would block. Use <see cref="StreamStoreRepository"/> over one of those. Both write the
-/// same streams and the same event metadata.
+/// It cannot be built over a connection that would block; use <see cref="StreamStoreRepository"/> over one
+/// of those. Both write the same streams and the same event metadata.
 /// </remarks>
 /// <param name="streamNameBuilder">Names each aggregate's stream.</param>
-/// <param name="consumer">Reads the streams.</param>
-/// <param name="writer">Appends to the streams; normally the same connection as <paramref name="consumer"/>.</param>
+/// <param name="connection">Reads and appends to the streams.</param>
 /// <param name="eventSerializer">Serializes and deserializes the events.</param>
 /// <param name="getPolicyUserId">Supplies the user id stamped on each saved event.</param>
 public class StreamStoreRepositoryAsync(
 	IStreamNameBuilder streamNameBuilder,
-	IStreamStoreConsumerAsync consumer,
-	IStreamStoreWriterAsync writer,
+	IStreamStoreConnectionAsync connection,
 	IEventSerializer eventSerializer,
 	Func<Guid>? getPolicyUserId = null) : IRepositoryAsync {
 
@@ -43,7 +40,7 @@ public class StreamStoreRepositoryAsync(
 		var appliedEventCount = 0;
 		do {
 			var sliceCount = Math.Min(StreamStoreRepository.ReadPageSize, version - sliceStart);
-			currentSlice = await consumer.ReadStreamForwardAsync(streamName, sliceStart, sliceCount, cancellationToken)
+			currentSlice = await connection.ReadStreamForwardAsync(streamName, sliceStart, sliceCount, cancellationToken)
 				.ConfigureAwait(false);
 
 			if (currentSlice is StreamNotFoundSlice)
@@ -69,15 +66,18 @@ public class StreamStoreRepositoryAsync(
 		if (!aggregate.HasRecordedEvents)
 			return new StreamCheckpoint(streamName, StreamStoreRepository.VersionOrNull(aggregate.ExpectedVersion));
 
-		var commitHeaders = StreamStoreRepository.CommitHeaders(aggregate, getPolicyUserId?.Invoke() ?? Guid.Empty);
+		var policyUserId = getPolicyUserId?.Invoke() ?? Guid.Empty;
 		// Read before the take: the default TakeEventsAsync advances it before handing the events over.
 		var expectedVersion = aggregate.ExpectedVersion;
 		var result = default(WriteResult);
 		await aggregate.TakeEventsAsync(async newEvents => {
-			var eventsToSave = StreamStoreRepository.SerializeAll(newEvents, commitHeaders, eventSerializer);
-			result = await writer.AppendToStreamAsync(streamName, expectedVersion, eventsToSave, cancellationToken)
+			var eventsToSave = UnfinishedSave.Prepare(aggregate, expectedVersion, newEvents,
+				commitId => StreamStoreRepository.SerializeAll(newEvents,
+					StreamStoreRepository.CommitHeaders(aggregate, commitId, policyUserId), eventSerializer));
+			result = await connection.AppendToStreamAsync(streamName, expectedVersion, eventsToSave, cancellationToken)
 				.ConfigureAwait(false);
 		}).ConfigureAwait(false);
+		UnfinishedSave.Complete(aggregate);
 		return new StreamCheckpoint(streamName, result.NextExpectedVersion, result.LogPosition);
 	}
 }

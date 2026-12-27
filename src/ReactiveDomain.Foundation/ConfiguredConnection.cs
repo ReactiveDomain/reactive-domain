@@ -38,10 +38,10 @@ public class ConfiguredConnection(
 
 	/// <inheritdoc/>
 	public IRepositoryAsync GetAsyncRepository(Func<Guid>? currentPolicyUserId = null) {
-		if (Connection is not IStreamStoreConsumerAsync consumer || Connection is not IStreamStoreWriterAsync writer)
+		if (Connection is not IStreamStoreConnectionAsync connection)
 			throw new NotSupportedException(
-				$"{Connection.GetType().Name} cannot read and append asynchronously. Use {nameof(GetRepository)}.");
-		return new StreamStoreRepositoryAsync(StreamNamer, consumer, writer, Serializer, currentPolicyUserId);
+				$"{Connection.GetType().Name} does not implement {nameof(IStreamStoreConnectionAsync)}. Use {nameof(GetRepository)}.");
+		return new StreamStoreRepositoryAsync(StreamNamer, connection, Serializer, currentPolicyUserId);
 	}
 
 	/// <inheritdoc/>

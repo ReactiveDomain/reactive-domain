@@ -109,7 +109,7 @@ public sealed class when_using_async_repository : IDisposable {
 
 	[Fact]
 	public async Task a_deleted_aggregate_is_null_or_deleted() {
-		var repo = Over(new HookedRoles(_store) { OnRead = stream => Task.FromResult<StreamEventsSlice>(new StreamDeletedSlice(stream)) });
+		var repo = Over(new HookedStore(_store) { OnRead = stream => Task.FromResult<StreamEventsSlice>(new StreamDeletedSlice(stream)) });
 
 		Assert.Null(await repo.TryGetByIdAsync<TestWoftamAggregate>(Guid.NewGuid()));
 		await Assert.ThrowsAsync<AggregateDeletedException>(() => repo.GetByIdAsync<TestWoftamAggregate>(Guid.NewGuid()));
@@ -117,7 +117,7 @@ public sealed class when_using_async_repository : IDisposable {
 
 	[Fact]
 	public async Task an_unreadable_stream_throws_rather_than_reading_as_missing() {
-		var repo = Over(new HookedRoles(_store) { OnRead = _ => Task.FromException<StreamEventsSlice>(new IOException("store down")) });
+		var repo = Over(new HookedStore(_store) { OnRead = _ => Task.FromException<StreamEventsSlice>(new IOException("store down")) });
 
 		await Assert.ThrowsAsync<IOException>(() => repo.TryGetByIdAsync<TestWoftamAggregate>(Guid.NewGuid()));
 	}
@@ -172,7 +172,7 @@ public sealed class when_using_async_repository : IDisposable {
 	[Fact]
 	public async Task an_aggregate_being_saved_refuses_new_events_and_a_second_save() {
 		var storeAnswers = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-		var repo = Over(new HookedRoles(_store) { BeforeAppend = () => storeAnswers.Task });
+		var repo = Over(new HookedStore(_store) { BeforeAppend = () => storeAnswers.Task });
 		var aggregate = NewAggregate(1);
 
 		var saving = repo.SaveAsync(aggregate);
@@ -194,7 +194,7 @@ public sealed class when_using_async_repository : IDisposable {
 	public async Task saving_with_nothing_recorded_writes_nothing() {
 		var aggregate = NewAggregate(1);
 		await _repo.SaveAsync(aggregate);
-		var repo = Over(new HookedRoles(_store) { BeforeAppend = () => throw new InvalidOperationException("Nothing should be appended.") });
+		var repo = Over(new HookedStore(_store) { BeforeAppend = () => throw new InvalidOperationException("Nothing should be appended.") });
 
 		var checkpoint = await repo.SaveAsync(aggregate);
 
@@ -241,10 +241,10 @@ public sealed class when_using_async_repository : IDisposable {
 		Assert.NotNull(wrapper.GetAsyncCorrelatedRepository());
 	}
 
-	private StreamStoreRepositoryAsync Over(HookedRoles roles) => new(_namer, roles, roles, _serializer);
+	private StreamStoreRepositoryAsync Over(HookedStore store) => new(_namer, store, _serializer);
 
-	/// <summary>The store's reading and writing roles, with a hook in front of each.</summary>
-	private sealed class HookedRoles(MockStreamStoreConnection inner) : IStreamStoreConsumerAsync, IStreamStoreWriterAsync {
+	/// <summary>The store, with a hook in front of its reads and one in front of its appends.</summary>
+	private sealed class HookedStore(MockStreamStoreConnection inner) : IStreamStoreConnectionAsync {
 		public Func<string, Task<StreamEventsSlice>>? OnRead { get; init; }
 		public Func<Task>? BeforeAppend { get; init; }
 
@@ -258,6 +258,12 @@ public sealed class when_using_async_repository : IDisposable {
 			await (BeforeAppend?.Invoke() ?? Task.CompletedTask);
 			return await inner.AppendToStreamAsync(stream, expectedVersion, events, cancellationToken);
 		}
+
+		public Task DeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
+			inner.DeleteStreamAsync(stream, expectedVersion, cancellationToken);
+
+		public Task HardDeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
+			inner.HardDeleteStreamAsync(stream, expectedVersion, cancellationToken);
 	}
 
 	private sealed class MinimalEventSource : IEventSource {
