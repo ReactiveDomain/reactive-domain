@@ -26,6 +26,9 @@ internal sealed class ScriptedGrpcStore : HttpMessageHandler {
 	/// <summary>Answers one RPC, named by its method. The token is the call's own.</summary>
 	public required Func<string, CancellationToken, Task<Reply>> Answer { get; init; }
 
+	/// <summary>The body of every unbatched <see cref="Append"/>, as sent, recorded before it is answered.</summary>
+	public List<byte[]> AppendsReceived { get; } = [];
+
 	/// <summary>Whether the store advertises batched appends, which the client then uses for every append.</summary>
 	public bool SupportsBatchAppend { get; init; }
 
@@ -36,7 +39,11 @@ internal sealed class ScriptedGrpcStore : HttpMessageHandler {
 		var method = request.RequestUri!.Segments[^1];
 		// Until the request body is drained the client is still sending; a batched append never ends it.
 		if (method != BatchAppend) {
-			await request.Content!.CopyToAsync(Stream.Null, cancellationToken).ConfigureAwait(false);
+			var body = new MemoryStream();
+			await request.Content!.CopyToAsync(body, cancellationToken).ConfigureAwait(false);
+			if (method == Append) {
+				AppendsReceived.Add(body.ToArray());
+			}
 		}
 		var reply = method == "GetSupportedMethods"
 			? Reply.Messages(SupportsBatchAppend ? [BatchAppendFeature()] : [[]])

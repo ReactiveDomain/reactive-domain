@@ -38,7 +38,7 @@ public interface ICorrelatedRepositoryAsync {
 	/// <param name="aggregate">The aggregate whose recorded events to persist.</param>
 	/// <param name="cancellationToken">Stops waiting for the save.</param>
 	/// <returns>The aggregate's stream at the version it has after the write.</returns>
-	/// <exception cref="WrongExpectedVersionException">The stream has moved on since the aggregate was loaded; nothing was written.</exception>
+	/// <exception cref="WrongExpectedVersionException">The stream has moved on since the aggregate was loaded; this call wrote nothing.</exception>
 	/// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
 	Task<StreamCheckpoint> SaveAndContinueAsync(IEventSource aggregate, CancellationToken cancellationToken = default);
 }

@@ -7,13 +7,15 @@ using ReactiveDomain.Testing.Messaging;
 // ReSharper disable MemberCanBePrivate.Global
 namespace ReactiveDomain.Testing.EventStore;
 
-/// <summary>An in-memory stream store for tests, offering the synchronous surface and the asynchronous roles over one store.</summary>
+/// <summary>An in-memory stream store for tests, offering the synchronous and asynchronous surfaces over one store.</summary>
 /// <remarks>
-/// The asynchronous members run to completion in memory and hand back a finished task, so there is
-/// nothing to wait for and a token is honoured only if it is already cancelled when the call is made.
+/// <para>The asynchronous members run to completion in memory and hand back a finished task, so there is
+/// nothing to wait for and a token is honoured only if it is already cancelled when the call is made.</para>
+/// <para>As in KurrentDB, repeating an append with the same event ids at the same expected version writes
+/// nothing and returns the original result. Unlike KurrentDB, an append at
+/// <see cref="ExpectedVersion.Any"/> is never recognised as a repeat and always writes.</para>
 /// </remarks>
-public sealed class MockStreamStoreConnection : IStreamStoreConnection,
-	IStreamStoreConsumerAsync, IStreamStoreWriterAsync, IStreamStoreManagerAsync {
+public sealed class MockStreamStoreConnection : IStreamStoreConnection, IStreamStoreConnectionAsync {
 	private readonly object _readerWriterLock = new();
 	public const string CategoryStreamNamePrefix = "$ce";
 	public const string EventTypeStreamNamePrefix = "$et";
@@ -124,6 +126,8 @@ public sealed class MockStreamStoreConnection : IStreamStoreConnection,
 					streamExists = _store.TryGetValue(stream, out eventStream);
 				}
 
+				if (streamExists && FindEarlierWrite(eventStream!, expectedVersion, events) is { } earlier)
+					return earlier;
 				if (streamExists && expectedVersion == ExpectedVersion.NoStream)
 					throw new WrongExpectedVersionException($"Stream {stream} exists, expected no stream");
 				if (!streamExists && expectedVersion == ExpectedVersion.StreamExists)
@@ -172,6 +176,16 @@ public sealed class MockStreamStoreConnection : IStreamStoreConnection,
 			}
 			return new WriteResult(eventStream.Count - 1, lastPosition);
 		}
+	}
+
+	/// <summary>The result of the append this one repeats, or null when it repeats none.</summary>
+	private static WriteResult? FindEarlierWrite(List<RecordedEvent> stream, long expectedVersion, EventData[] events) {
+		if (expectedVersion < ExpectedVersion.NoStream || events.Length == 0)
+			return null;
+		var written = stream.Skip((int)expectedVersion + 1).Take(events.Length).ToArray();
+		return written.Select(e => e.EventId).SequenceEqual(events.Select(e => e.EventId))
+			? new WriteResult(expectedVersion + events.Length, written[^1].Position)
+			: null;
 	}
 
 	/// <inheritdoc/>

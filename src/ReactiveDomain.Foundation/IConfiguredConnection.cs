@@ -17,9 +17,8 @@ public interface IConfiguredConnection {
 	/// <para>Choose this over <see cref="GetRepository"/> wherever the caller can await. Aggregates move
 	/// freely between the two, so callers can be migrated one at a time.</para>
 	/// <para>It is never a blocking repository in disguise: a <see cref="Connection"/> that does not
-	/// implement both <see cref="IStreamStoreConsumerAsync"/> and <see cref="IStreamStoreWriterAsync"/>
-	/// throws here, before any work is attempted. An implementation of this interface that does not
-	/// provide the member throws the same way.</para>
+	/// implement <see cref="IStreamStoreConnectionAsync"/> throws here, before any work is attempted. An
+	/// implementation of this interface that does not provide the member throws the same way.</para>
 	/// </remarks>
 	/// <param name="currentPolicyUserId">Supplies the user id stamped on each saved event.</param>
 	/// <exception cref="NotSupportedException">This connection offers no asynchronous repository; use <see cref="GetRepository"/>.</exception>

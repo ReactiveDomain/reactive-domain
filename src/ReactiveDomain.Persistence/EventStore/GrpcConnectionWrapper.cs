@@ -32,12 +32,10 @@ namespace ReactiveDomain.EventStore;
 /// <see cref="NotSupportedException"/>: the .NET gRPC client drops per-call credentials on insecure
 /// (h2c) channels, so connection-wide headers are the reliable mechanism (unlike the TCP wrapper).
 /// <para>The synchronous members park the calling thread until a thread pool thread completes the call.
-/// From a pool thread prefer the asynchronous roles, which this same instance also implements:
-/// <see cref="IStreamStoreConsumerAsync"/>, <see cref="IStreamStoreWriterAsync"/> and
-/// <see cref="IStreamStoreManagerAsync"/>.</para>
+/// From a pool thread prefer <see cref="IStreamStoreConnectionAsync"/>, which this same instance also
+/// implements.</para>
 /// </remarks>
-public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc,
-	IStreamStoreConsumerAsync, IStreamStoreWriterAsync, IStreamStoreManagerAsync {
+public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamStoreConnectionAsync {
 	private readonly KurrentDBClient _client;
 	private readonly ILogger _logger;
 	private readonly HashSet<IDisposable> _subscriptions = new();
