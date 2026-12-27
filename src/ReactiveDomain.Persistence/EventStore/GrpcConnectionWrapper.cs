@@ -206,7 +206,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 	public WriteResult AppendToStream(string stream, long expectedVersion, UserCredentialsRD? credentials = null,
 		params EventDataRD[] events) {
 		RejectPerCallCredentials(credentials);
-		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -3);
+		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -2);
 		IWriteResult result;
 		try {
 			result = _client.AppendToStreamAsync(stream, ToStreamState(expectedVersion), events.Select(ToEventData))
@@ -222,20 +222,25 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 	/// <inheritdoc/>
 	public async Task<WriteResult> AppendToStreamAsync(string stream, long expectedVersion,
 		IEnumerable<EventDataRD> events, CancellationToken cancellationToken = default) {
-		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -3);
+		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -2);
 		ArgumentNullException.ThrowIfNull(events);
 		cancellationToken.ThrowIfCancellationRequested();
 		// Materialized here because the client enumerates later, and on a thread of its choosing.
 		var toAppend = events.Select(ToEventData).ToArray();
 		IWriteResult result;
+		Task<IWriteResult>? append = null;
 		try {
+			append = _client.AppendToStreamAsync(stream, ToStreamState(expectedVersion), toAppend,
+				cancellationToken: cancellationToken);
 			// WaitAsync because the client stops watching its token once a batched append is queued.
-			result = await _client.AppendToStreamAsync(stream, ToStreamState(expectedVersion), toAppend,
-				cancellationToken: cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
+			result = await append.WaitAsync(cancellationToken).ConfigureAwait(false);
 		} catch (KurrentDB.Client.WrongExpectedVersionException ex) {
 			throw new WrongExpectedVersionExceptionRD(stream, (int)ex.ActualStreamState.ToInt64(),
 				(int)expectedVersion, ex);
 		} catch (Exception ex) when (IsCancellation(ex, cancellationToken)) {
+			// WaitAsync may have left the append running; observe its fault so it is not raised as unobserved.
+			_ = append?.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+				TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 			throw new OperationCanceledException(ex.Message, ex, cancellationToken);
 		}
 
@@ -825,7 +830,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		new((ulong)position.CommitPosition, (ulong)position.PreparePosition);
 
 	private static StreamState ToStreamState(long expectedVersion) {
-		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -3);
+		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -2);
 
 		return expectedVersion switch {
 			-2 => StreamState.Any,

@@ -67,8 +67,9 @@ public class CorrelatedStreamStoreRepository : ICorrelatedRepository, IDisposabl
 
 	/// <inheritdoc cref="ICorrelatedRepository.SaveAndContinue"/>
 	public StreamCheckpoint SaveAndContinue(IEventSource aggregate) {
-		// An uncorrelated event source has no source to preserve; the plain save is exactly equivalent.
-		if (aggregate is not AggregateRoot root)
+		// An uncorrelated event source has no source to preserve, and a save with nothing recorded takes
+		// nothing, which would leave the flag armed; for both the plain save is exactly equivalent.
+		if (aggregate is not AggregateRoot root || !aggregate.HasRecordedEvents)
 			return Save(aggregate);
 		root.ContinueSourceThroughNextTake = true;
 		try {

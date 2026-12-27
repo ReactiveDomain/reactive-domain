@@ -36,15 +36,18 @@ public class CorrelatedStreamStoreRepositoryAsync(IRepositoryAsync repository) :
 	/// <inheritdoc/>
 	public async Task<StreamCheckpoint> SaveAndContinueAsync(IEventSource aggregate,
 		CancellationToken cancellationToken = default) {
-		// An uncorrelated event source has no source to preserve; the plain save is exactly equivalent.
-		if (aggregate is not AggregateRoot root)
+		// An uncorrelated event source has no source to preserve, and a save with nothing recorded takes
+		// nothing, which would leave the flag armed; for both the plain save is exactly equivalent.
+		if (aggregate is not AggregateRoot root || !aggregate.HasRecordedEvents)
 			return await SaveAsync(aggregate, cancellationToken).ConfigureAwait(false);
+		var armedByASaveInFlight = root.ContinueSourceThroughNextTake;
 		root.ContinueSourceThroughNextTake = true;
 		try {
 			return await SaveAsync(aggregate, cancellationToken).ConfigureAwait(false);
 		} catch {
 			// A failed save takes nothing, so the flag would otherwise stay armed for a later plain save.
-			root.ContinueSourceThroughNextTake = false;
+			// Restored rather than cleared: a save refused because another is in flight must leave that one's flag.
+			root.ContinueSourceThroughNextTake = armedByASaveInFlight;
 			throw;
 		}
 	}

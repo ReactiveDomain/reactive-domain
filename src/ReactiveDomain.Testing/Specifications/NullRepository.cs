@@ -5,9 +5,10 @@ using ReactiveDomain.Messaging;
 namespace ReactiveDomain.Testing;
 
 /// <summary>
-/// An empty repository. Implements <see cref="ICorrelatedRepository"/> and <see cref="IRepository"/>.
+/// An empty repository. Implements <see cref="ICorrelatedRepository"/> and <see cref="IRepository"/>,
+/// and their awaitable counterparts.
 /// </summary>
-public class NullRepository : ICorrelatedRepository, IRepository {
+public class NullRepository : ICorrelatedRepository, IRepository, ICorrelatedRepositoryAsync, IRepositoryAsync {
 	/// <summary>
 	/// Does nothing. Required for implementation of <see cref="ICorrelatedRepository"/> and <see cref="IRepository"/>.
 	/// </summary>
@@ -117,4 +118,29 @@ public class NullRepository : ICorrelatedRepository, IRepository {
 	/// <param name="version">This parameter is ignored.</param>
 	void IRepository.Update<TAggregate>(ref TAggregate aggregate, int version) {
 	}
+
+	/// <summary>Loads nothing; the task holds <c>null</c>.</summary>
+	public Task<TAggregate> GetByIdAsync<TAggregate>(Guid id, ICorrelatedMessage source, int version = int.MaxValue,
+		CancellationToken cancellationToken = default) where TAggregate : AggregateRoot, IEventSource =>
+		Task.FromResult<TAggregate>(null!);
+
+	/// <summary>Loads nothing; the task holds <c>null</c>.</summary>
+	public Task<TAggregate?> TryGetByIdAsync<TAggregate>(Guid id, ICorrelatedMessage source, int version = int.MaxValue,
+		CancellationToken cancellationToken = default) where TAggregate : AggregateRoot, IEventSource =>
+		Task.FromResult<TAggregate?>(null);
+
+	Task<TAggregate> IRepositoryAsync.GetByIdAsync<TAggregate>(Guid id, int version, CancellationToken cancellationToken) =>
+		Task.FromResult<TAggregate>(null!);
+
+	Task<TAggregate?> IRepositoryAsync.TryGetByIdAsync<TAggregate>(Guid id, int version, CancellationToken cancellationToken)
+		where TAggregate : class =>
+		Task.FromResult<TAggregate?>(null);
+
+	/// <summary>Writes nothing, as <see cref="Save"/> does, and returns the same checkpoint.</summary>
+	public Task<StreamCheckpoint> SaveAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
+		Task.FromResult(Save(aggregate));
+
+	/// <inheritdoc cref="SaveAsync"/>
+	public Task<StreamCheckpoint> SaveAndContinueAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
+		SaveAsync(aggregate, cancellationToken);
 }
