@@ -3,13 +3,15 @@
 // ReSharper disable once CheckNamespace
 namespace ReactiveDomain.Foundation;
 
+/// <summary>Loads and saves aggregates over an <see cref="IStreamStoreConnection"/>, blocking the caller for each call.</summary>
+/// <remarks>Where the caller can await and the connection offers it, prefer <see cref="StreamStoreRepositoryAsync"/>.</remarks>
 public class StreamStoreRepository : IRepository {
 
 	public const string AggregateClrTypeHeader = "AggregateClrTypeName";
 	public const string AggregateClrTypeNameHeader = "AggregateClrTypeNameHeader";
 	public const string CommitIdHeader = "CommitId";
 	public const string PolicyUserIdHeader = "PolicyUserId";
-	private const int ReadPageSize = 500;
+	internal const int ReadPageSize = 500;
 
 	private readonly IStreamNameBuilder _streamNameBuilder;
 	private readonly IStreamStoreConnection _streamStoreConnection;
@@ -121,7 +123,7 @@ public class StreamStoreRepository : IRepository {
 			throw new AggregateVersionException(aggregate.Id, typeof(TAggregate), version, aggregate.ExpectedVersion);
 	}
 
-	private static TAggregate ConstructAggregate<TAggregate>() {
+	internal static TAggregate ConstructAggregate<TAggregate>() {
 		return (TAggregate)Activator.CreateInstance(typeof(TAggregate), true)!;
 	}
 
@@ -130,34 +132,40 @@ public class StreamStoreRepository : IRepository {
 		var streamName = _streamNameBuilder.GenerateForAggregate(aggregate.GetType(), aggregate.Id);
 		if (!aggregate.HasRecordedEvents)
 			return new StreamCheckpoint(streamName, VersionOrNull(aggregate.ExpectedVersion));
+		var commitHeaders = CommitHeaders(aggregate, _getPolicyUserId());
+		var expectedVersion = aggregate.ExpectedVersion;
+		var result = default(WriteResult);
+		aggregate.TakeEvents(newEvents => {
+			var eventsToSave = SerializeAll(newEvents, commitHeaders, _eventSerializer);
+			result = _streamStoreConnection.AppendToStream(streamName, expectedVersion, null, eventsToSave);
+		});
+		return new StreamCheckpoint(streamName, result.NextExpectedVersion, result.LogPosition);
+	}
+
+	internal static Dictionary<string, object> CommitHeaders(IEventSource aggregate, Guid policyUserId) {
 		var commitHeaders = new Dictionary<string, object>
 		{
 			{CommitIdHeader, Guid.NewGuid() /*commitId*/},
 			{AggregateClrTypeNameHeader, $"{aggregate.GetType().FullName},{aggregate.GetType().Assembly.GetName()}"},
 			{AggregateClrTypeHeader, aggregate.GetType().Name}
 		};
-		var policyUserId = _getPolicyUserId();
 		if (policyUserId != Guid.Empty) {
 			commitHeaders.Add(PolicyUserIdHeader, policyUserId);
 		}
+		return commitHeaders;
+	}
 
-		var expectedVersion = aggregate.ExpectedVersion;
-		var result = default(WriteResult);
-		aggregate.TakeEvents(newEvents => {
-			var eventsToSave = new EventData[newEvents.Length];
-			for (int i = 0; i < newEvents.Length; i++) {
-				eventsToSave[i] =
-					_eventSerializer.Serialize(
-						newEvents[i],
-						new Dictionary<string, object>(commitHeaders));
-			}
-			result = _streamStoreConnection.AppendToStream(streamName, expectedVersion, null, eventsToSave);
-		});
-		return new StreamCheckpoint(streamName, result.NextExpectedVersion, result.LogPosition);
+	internal static EventData[] SerializeAll(object[] newEvents, Dictionary<string, object> commitHeaders,
+		IEventSerializer serializer) {
+		var eventsToSave = new EventData[newEvents.Length];
+		for (int i = 0; i < newEvents.Length; i++) {
+			eventsToSave[i] = serializer.Serialize(newEvents[i], new Dictionary<string, object>(commitHeaders));
+		}
+		return eventsToSave;
 	}
 
 	// A never-written stream is -1 to the aggregate and null to a checkpoint; see StreamCheckpoint.Version.
-	private static long? VersionOrNull(long expectedVersion) => expectedVersion < 0 ? null : expectedVersion;
+	internal static long? VersionOrNull(long expectedVersion) => expectedVersion < 0 ? null : expectedVersion;
 
 	/// <summary>
 	/// Soft delete the aggregate. Its stream can be re-created by appending new events.

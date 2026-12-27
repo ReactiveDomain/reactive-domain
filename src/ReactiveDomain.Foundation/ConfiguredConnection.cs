@@ -35,4 +35,17 @@ public class ConfiguredConnection(
 		IRepository? baseRepository = null, bool caching = false, Func<Guid>? currentPolicyUserId = null) {
 		return new CorrelatedStreamStoreRepository(baseRepository ?? GetRepository(caching, currentPolicyUserId));
 	}
+
+	/// <inheritdoc/>
+	public IRepositoryAsync GetAsyncRepository(Func<Guid>? currentPolicyUserId = null) {
+		if (Connection is not IStreamStoreConsumerAsync consumer || Connection is not IStreamStoreWriterAsync writer)
+			throw new NotSupportedException(
+				$"{Connection.GetType().Name} cannot read and append asynchronously. Use {nameof(GetRepository)}.");
+		return new StreamStoreRepositoryAsync(StreamNamer, consumer, writer, Serializer, currentPolicyUserId);
+	}
+
+	/// <inheritdoc/>
+	public ICorrelatedRepositoryAsync GetAsyncCorrelatedRepository(
+		IRepositoryAsync? baseRepository = null, Func<Guid>? currentPolicyUserId = null) =>
+		new CorrelatedStreamStoreRepositoryAsync(baseRepository ?? GetAsyncRepository(currentPolicyUserId));
 }
