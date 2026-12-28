@@ -45,6 +45,7 @@ public sealed class when_starting_projections : IDisposable {
 
 		Assert.Contains("stopped instead of catching up", refused.Message);
 		Assert.NotNull(owner.Fault);
+		Assert.Same(owner.Fault, refused.InnerException);
 		Assert.Equal(-1, reader.CountsAtLoad);
 	}
 

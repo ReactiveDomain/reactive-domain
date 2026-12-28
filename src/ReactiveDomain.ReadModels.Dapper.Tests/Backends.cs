@@ -38,6 +38,14 @@ public sealed class PostgresFixture : IAsyncLifetime {
 
 	/// <summary>A data source on a new schema with every table created, or a skipped test where no server is reachable.</summary>
 	public NpgsqlDataSource NewDatabase() {
+		var dataSource = NewEmptyDatabase();
+		ProjectionSchema.Create(dataSource);
+		CreateTestTables(dataSource);
+		return dataSource;
+	}
+
+	/// <summary>A data source on a new schema holding no table, or a skipped test where no server is reachable.</summary>
+	public NpgsqlDataSource NewEmptyDatabase() {
 		Skip.If(_unavailable is not null, _unavailable);
 		var schema = $"t_{Guid.NewGuid():N}";
 		Execute($"CREATE SCHEMA {schema}");
@@ -45,8 +53,6 @@ public sealed class PostgresFixture : IAsyncLifetime {
 		var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
 		lock (_databases)
 			_databases.Add((schema, dataSource));
-		ProjectionSchema.Create(dataSource);
-		CreateTestTables(dataSource);
 		return dataSource;
 	}
 
