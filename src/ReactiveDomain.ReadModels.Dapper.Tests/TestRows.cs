@@ -18,6 +18,14 @@ public sealed class OrderRow {
 	public int[] Sizes { get; set; } = [];
 }
 
+/// <summary>A row whose properties are more than one word, one of them led by an acronym. Never stored.</summary>
+[Table("links")]
+public sealed class LinkRow {
+	[Key] public Guid Id { get; set; }
+	public string URLPath { get; set; } = string.Empty;
+	public int SeatsHeld { get; set; }
+}
+
 /// <summary>A row that is nothing but its key, as a membership table's is.</summary>
 [Table("members")]
 public sealed class MemberRow {

@@ -27,6 +27,12 @@ public abstract class when_storing_rows {
 	public void a_property_snake_cases_with_acronyms_kept_whole(string property, string column) =>
 		Assert.Equal(column, RowMap<OrderRow>.Columns.Single(c => c.Property.Name == property).Name);
 
+	[Theory]
+	[InlineData("SeatsHeld", "seats_held")]
+	[InlineData("URLPath", "url_path")]
+	public void a_property_of_several_words_snake_cases_at_each_word(string property, string column) =>
+		Assert.Equal(column, RowMap<LinkRow>.Columns.Single(c => c.Property.Name == property).Name);
+
 	[SkippableFact]
 	public void an_upsert_replaces_the_row_and_a_read_returns_a_copy() {
 		var db = NewDb();

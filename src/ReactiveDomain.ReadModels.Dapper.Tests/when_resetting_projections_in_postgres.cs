@@ -1,3 +1,4 @@
+using Dapper;
 using Npgsql;
 
 namespace ReactiveDomain.ReadModels.Tests;
@@ -31,6 +32,30 @@ public sealed class when_resetting_projections_in_postgres(PostgresFixture postg
 
 		Assert.True(ProjectionReset.ResetOnce(dataSource, "deploy-2", typeof(CountsRM)));
 		Assert.Null(db.Rows<Guid, ThingCountRow>().Get(thing));
+	}
+
+	[SkippableFact]
+	public async Task instances_starting_together_with_a_new_key_reset_once() {
+		var dataSource = postgres.NewDatabase();
+
+		var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
+			Task.Run(() => ProjectionReset.ResetOnce(dataSource, "deploy-1", typeof(CountsRM)))));
+
+		Assert.Single(results, claimed => claimed);
+	}
+
+	[SkippableFact]
+	public async Task instances_starting_together_on_an_empty_database_all_create_the_schema() {
+		// Several rounds: the creators have to collide inside the catalog for the unguarded form to fail.
+		for (var round = 0; round < 5; round++) {
+			var dataSource = postgres.NewEmptyDatabase();
+
+			await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => ProjectionSchema.Create(dataSource,
+				(connection, transaction) => connection.Execute("CREATE TABLE IF NOT EXISTS app_rows (id UUID PRIMARY KEY)", transaction: transaction)))));
+
+			using var check = dataSource.OpenConnection();
+			Assert.Equal(0, check.ExecuteScalar<int>("SELECT (SELECT COUNT(*) FROM projection_checkpoints) + (SELECT COUNT(*) FROM app_rows)"));
+		}
 	}
 
 	/// <summary>
