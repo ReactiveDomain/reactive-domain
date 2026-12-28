@@ -180,8 +180,14 @@ public sealed class InMemoryRowStore<TKey, TRow> : IRowStore<TKey, TRow> where T
 			: Equals(actual, match.Value);
 	}
 
-	private static readonly IComparer<object?> Comparer = Comparer<object?>.Create((a, b) =>
-		a is string x && b is string y ? string.CompareOrdinal(x, y) : Comparer<object?>.Default.Compare(a, b));
+	// Null sorts above every value, as in Postgres; .NET's default comparer puts it below.
+	private static readonly IComparer<object?> Comparer = Comparer<object?>.Create((a, b) => (a, b) switch {
+		(null, null) => 0,
+		(null, _) => 1,
+		(_, null) => -1,
+		(string x, string y) => string.CompareOrdinal(x, y),
+		_ => Comparer<object?>.Default.Compare(a, b)
+	});
 }
 
 // The gate serializes claims against whole transactions, as the row lock does in Postgres.

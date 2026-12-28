@@ -34,7 +34,7 @@ public sealed record RowFilter<TRow>(string Sql, IReadOnlyDictionary<string, obj
 	}
 }
 
-/// <summary>Sort order by column. Text sorts by code point in both stores, so pages agree.</summary>
+/// <summary>Sort order by column. Text sorts by code point and null above every value in both stores, so pages agree.</summary>
 public sealed record OrderBy(string Column, bool Descending = false) {
 	/// <summary>Sorts by this, then by <paramref name="next"/>.</summary>
 	public IReadOnlyList<OrderBy> Then(string next, bool descending = false) => [this, new OrderBy(next, descending)];
@@ -59,7 +59,7 @@ public interface IReadOnlyRowStore<TKey, TRow> where TKey : notnull where TRow :
 	/// <exception cref="InvalidOperationException">More than one row matched: the unique index that should prevent it is missing.</exception>
 	TRow? FindOne(params Match[] matches);
 
-	/// <summary>The rows whose <paramref name="column"/> holds any of <paramref name="values"/>.</summary>
+	/// <summary>The rows whose <paramref name="column"/> holds any of <paramref name="values"/>; a null among them matches the rows holding null.</summary>
 	/// <remarks>Keep <typeparamref name="TValue"/> the column's own type, so Postgres can type the array parameter.</remarks>
 	IReadOnlyList<TRow> FindIn<TValue>(string column, IReadOnlyCollection<TValue> values);
 

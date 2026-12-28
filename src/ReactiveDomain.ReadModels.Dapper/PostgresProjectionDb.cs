@@ -57,9 +57,16 @@ public sealed class PostgresRowStore<TKey, TRow> : IRowStore<TKey, TRow> where T
 	private static readonly string UpsertSql = $"""
 		INSERT INTO {RowMap<TRow>.QuotedTable} ({ColumnList})
 		VALUES ({ValueList})
-		ON CONFLICT ({RowMap<TRow>.Key.Quoted}) DO UPDATE SET
-		{string.Join(",\n", RowMap<TRow>.Columns.Where(c => c != RowMap<TRow>.Key).Select(c => $"{c.Quoted} = EXCLUDED.{c.Quoted}"))}
+		ON CONFLICT ({RowMap<TRow>.Key.Quoted}) {OnTaken}
 		""";
+
+	// A row that is only its key has nothing to set, and an empty SET list is a syntax error.
+	private static string OnTaken {
+		get {
+			var set = RowMap<TRow>.Columns.Where(c => c != RowMap<TRow>.Key).Select(c => $"{c.Quoted} = EXCLUDED.{c.Quoted}").ToList();
+			return set.Count == 0 ? "DO NOTHING" : $"DO UPDATE SET {string.Join(", ", set)}";
+		}
+	}
 
 	private readonly NpgsqlDataSource _dataSource;
 
@@ -109,11 +116,14 @@ public sealed class PostgresRowStore<TKey, TRow> : IRowStore<TKey, TRow> where T
 
 	/// <inheritdoc/>
 	public IReadOnlyList<TRow> FindIn<TValue>(string column, IReadOnlyCollection<TValue> values) {
+		var quoted = RowMap<TRow>.Column(column).Quoted;
 		if (values.Count == 0)
 			return [];
+		// "= ANY" is never true of a null, so a null among the values needs its own test; see FindBy.
+		var orNull = values.Any(v => v is null) ? $" OR {quoted} IS NULL" : "";
 		using var connection = _dataSource.OpenConnection();
 		return connection.Query<TRow>(
-			$"{Select} WHERE {RowMap<TRow>.Column(column).Quoted} = ANY(@Values)",
+			$"{Select} WHERE {quoted} = ANY(@Values){orNull}",
 			new { Values = values.ToArray() }).AsList();
 	}
 

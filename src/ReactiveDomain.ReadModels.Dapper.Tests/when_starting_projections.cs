@@ -68,6 +68,22 @@ public sealed class when_starting_projections : IDisposable {
 		rm.Attach();
 	}
 
+	/// <summary>A handle left over from an earlier subscription owns nothing of the current one.</summary>
+	[Fact]
+	public void disposing_a_stale_subscription_leaves_the_current_one_detachable() {
+		var rm = Own(new ResubscribingRM(_h.Connection, _h.Db));
+		rm.Detach();
+		var stale = rm.AttachDisposably();
+		rm.Detach();
+		rm.Attach();
+
+		stale.Dispose();
+
+		Assert.True(rm.Attached);
+		rm.Detach();
+		Assert.False(rm.Attached);
+	}
+
 	[Fact]
 	public void two_projections_owning_one_table_are_refused_before_either_starts() {
 		var first = Own(new CountsRM(_h.Connection, _h.Db));
@@ -158,6 +174,8 @@ public sealed class when_starting_projections : IDisposable {
 	private sealed class ResubscribingRM : TestProjection, IHandle<ThingCounted> {
 		public ResubscribingRM(IConfiguredConnection connection, IProjectionDb db) : base(nameof(ResubscribingRM), connection, db) =>
 			Attach();
+
+		public bool Attached => EventStream.HasSubscriberFor<ThingCounted>();
 
 		public void Attach() => EventStream.Subscribe<ThingCounted>(this);
 
