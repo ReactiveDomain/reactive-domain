@@ -18,7 +18,7 @@ public abstract class when_projecting_counts : IDisposable {
 
 	protected when_projecting_counts(Func<IProjectionDb> newDb) => _newDb = newDb;
 
-	public void Dispose() => _harness?.Dispose();
+	public virtual void Dispose() => _harness?.Dispose();
 
 	private long? Saved(string projection) =>
 		H.Db.Checkpoints.Load(projection).SingleOrDefault(c => c.StreamName == Category())?.Version;
@@ -230,5 +230,17 @@ public sealed class when_projecting_counts_in_memory() : when_projecting_counts(
 
 [Collection(PostgresCollection.Name)]
 // ReSharper disable once InconsistentNaming
-public sealed class when_projecting_counts_in_postgres(PostgresFixture postgres)
-	: when_projecting_counts(() => new PostgresProjectionDb(postgres.NewDatabase()));
+public sealed class when_projecting_counts_in_postgres : when_projecting_counts {
+	private readonly TestDatabases _databases;
+
+	public when_projecting_counts_in_postgres(PostgresFixture postgres) : this(new TestDatabases(postgres)) { }
+
+	private when_projecting_counts_in_postgres(TestDatabases databases)
+		: base(() => new PostgresProjectionDb(databases.New())) => _databases = databases;
+
+	public override void Dispose() {
+		// The harness first: a model still running must not lose its store under it.
+		base.Dispose();
+		_databases.Dispose();
+	}
+}

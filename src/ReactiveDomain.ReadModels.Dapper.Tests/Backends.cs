@@ -18,7 +18,7 @@ public sealed class PostgresFixture : IAsyncLifetime {
 	private const string ServerVariable = "RD_READMODELS_TESTS_POSTGRES";
 
 	private readonly string? _server = Environment.GetEnvironmentVariable(ServerVariable);
-	private readonly List<(string Schema, NpgsqlDataSource DataSource)> _databases = [];
+	private readonly List<string> _schemas = [];
 	private PostgreSqlContainer? _container;
 	private string? _unavailable;
 
@@ -36,7 +36,7 @@ public sealed class PostgresFixture : IAsyncLifetime {
 		}
 	}
 
-	/// <summary>A data source on a new schema with every table created, or a skipped test where no server is reachable.</summary>
+	/// <summary>A data source on a new schema with every table created, owned by the caller, or a skipped test where no server is reachable. Take it through <see cref="TestDatabases"/>.</summary>
 	public NpgsqlDataSource NewDatabase() {
 		var dataSource = NewEmptyDatabase();
 		ProjectionSchema.Create(dataSource);
@@ -44,16 +44,15 @@ public sealed class PostgresFixture : IAsyncLifetime {
 		return dataSource;
 	}
 
-	/// <summary>A data source on a new schema holding no table, or a skipped test where no server is reachable.</summary>
+	/// <summary>A data source on a new schema holding no table, owned by the caller, or a skipped test where no server is reachable. Take it through <see cref="TestDatabases"/>.</summary>
 	public NpgsqlDataSource NewEmptyDatabase() {
 		Skip.If(_unavailable is not null, _unavailable);
 		var schema = $"t_{Guid.NewGuid():N}";
 		Execute($"CREATE SCHEMA {schema}");
 		var builder = new NpgsqlConnectionStringBuilder(ConnectionString) { SearchPath = schema };
-		var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
-		lock (_databases)
-			_databases.Add((schema, dataSource));
-		return dataSource;
+		lock (_schemas)
+			_schemas.Add(schema);
+		return NpgsqlDataSource.Create(builder.ConnectionString);
 	}
 
 	// The row tables the tests fill; their DDL agrees with each row type's RowMap.
@@ -82,19 +81,47 @@ public sealed class PostgresFixture : IAsyncLifetime {
 	}
 
 	public async Task DisposeAsync() {
-		foreach (var (schema, dataSource) in _databases) {
-			await dataSource.DisposeAsync();
-			if (_container is null)
-				Execute($"DROP SCHEMA IF EXISTS {schema} CASCADE");
-		}
-		if (_container is not null)
+		if (_container is not null) {
 			await _container.DisposeAsync();
+			return;
+		}
+		foreach (var schema in _schemas)
+			Execute($"DROP SCHEMA IF EXISTS {schema} CASCADE");
 	}
 
 	private void Execute(string sql) {
 		using var admin = NpgsqlDataSource.Create(ConnectionString);
 		using var command = admin.CreateCommand(sql);
 		command.ExecuteNonQuery();
+	}
+}
+
+/// <summary>
+/// The databases one test opens, given back when the test ends. A data source's pool holds its
+/// server connections until the source is disposed, so a run whose tests keep theirs open past
+/// their own end reaches the server's connection cap mid-run.
+/// </summary>
+public sealed class TestDatabases(PostgresFixture postgres) : IDisposable {
+	private readonly List<NpgsqlDataSource> _open = [];
+
+	/// <summary>A database with every table created, disposed with the test.</summary>
+	public NpgsqlDataSource New() => Own(postgres.NewDatabase());
+
+	/// <summary>A database with no tables in it, disposed with the test.</summary>
+	public NpgsqlDataSource NewEmpty() => Own(postgres.NewEmptyDatabase());
+
+	private NpgsqlDataSource Own(NpgsqlDataSource dataSource) {
+		lock (_open)
+			_open.Add(dataSource);
+		return dataSource;
+	}
+
+	public void Dispose() {
+		lock (_open) {
+			foreach (var dataSource in _open)
+				dataSource.Dispose();
+			_open.Clear();
+		}
 	}
 }
 
