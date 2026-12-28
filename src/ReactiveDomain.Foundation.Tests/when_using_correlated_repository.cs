@@ -113,6 +113,15 @@ public sealed class when_using_correlated_repository {
 	}
 
 	[Fact]
+	public void try_get_throws_when_the_stream_does_not_reach_the_version() {
+		var source = MessageBuilder.New(() => new CreditAccount(_accountId, 50));
+
+		Assert.Throws<AggregateVersionException>(() => _correlatedRepo.TryGetById<Account>(_accountId, 50, out _, source));
+		Assert.Throws<AggregateVersionException>(() => _plainRepo.TryGetById<Account>(_accountId, out _, 50));
+		Assert.Throws<AggregateVersionException>(() => new StreamStore.ReadThroughAggregateCache(_plainRepo).TryGetById<Account>(_accountId, out _, 50));
+	}
+
+	[Fact]
 	public void invalid_get_rethrows() {
 		var badId = Guid.NewGuid();
 		var source = MessageBuilder.New(() => new CreditAccount(_accountId, 50));
