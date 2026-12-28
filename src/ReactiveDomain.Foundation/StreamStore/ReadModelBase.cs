@@ -1509,10 +1509,9 @@ public abstract class ReadModelBase :
 		}
 	}
 
-	/// <summary>
-	/// The stream of events that handlers should subscribe to.
-	/// </summary>
-	public ISubscriber EventStream => _bus;
+	/// <summary>The stream of events that handlers should subscribe to.</summary>
+	/// <remarks>Override to wrap every subscription, including those made through a <see cref="ReadModelBase"/> reference; subscribe the wrappers on the base property.</remarks>
+	public virtual ISubscriber EventStream => _bus;
 
 	/// <inheritdoc cref="IMessageRegistry.RegisteredMessageTypes"/>
 	/// <remarks>Registrations reach this only through <see cref="EventStream"/>.</remarks>
