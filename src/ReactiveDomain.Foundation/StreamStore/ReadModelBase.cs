@@ -300,6 +300,9 @@ public abstract class ReadModelBase :
 	/// </summary>
 	internal virtual void AfterDispatch() { }
 
+	/// <summary>Runs on the queue thread, under <see cref="ReaderLock"/>, ahead of each <see cref="OnceLive"/> callback. Must not throw.</summary>
+	internal virtual void BeforeLiveCallback() { }
+
 	/// <summary>
 	/// Runs on the dequeuing thread after every message this model takes off its queue, its own
 	/// bookkeeping included, so the last message of a burst is always followed by one.
@@ -798,6 +801,7 @@ public abstract class ReadModelBase :
 				return; // already abandoned
 		}
 		lock (ReaderLock) {
+			BeforeLiveCallback();
 			callback.Run();
 		}
 	}
@@ -835,6 +839,9 @@ public abstract class ReadModelBase :
 	/// again; register another.</para>
 	/// <para>Callbacks waiting on the same transition run in the order they were registered, each to
 	/// completion before the next starts.</para>
+	/// <para>On a <see cref="BufferedReadModelBase"/> everything handled ahead of the callback has been
+	/// through <see cref="BufferedReadModelBase.Flush"/> first, so its completion is a fence: what was
+	/// delivered before the registration is written, unless that flush threw.</para>
 	/// </remarks>
 	public Task OnceLive(Action callback) {
 		Ensure.NotNull(callback, nameof(callback));
