@@ -491,8 +491,13 @@ public abstract class ReadModelBase :
 				.ConfigureAwait(false);
 			return read ?? new StreamCheckpoint(stream, position);
 		} catch {
-			if (!attached)
-				listener.Dispose();
+			// Attached or not, it never started: left in place it would hold the stream's name against a retry.
+			if (attached) {
+				lock (_listeners) {
+					_listeners.Remove(listener);
+				}
+			}
+			listener.Dispose();
 			throw;
 		}
 	}
