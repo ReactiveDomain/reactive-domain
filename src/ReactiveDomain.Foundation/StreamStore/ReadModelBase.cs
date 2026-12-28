@@ -325,7 +325,9 @@ public abstract class ReadModelBase :
 		TaskCompletionSource? armed = null;
 		List<LiveCallback>? callbacks = null;
 		lock (_liveLock) {
-			if (_pendingStreams == 0 && _live.Task.IsCompleted)
+			// A claimed task is about to be signalled by its claimant, so a start abandoned earlier has
+			// nothing left to retire. Closing still cancels it: the callbacks it waits on may never return.
+			if (_pendingStreams == 0 && (_live.Task.IsCompleted || (ReferenceEquals(_live, _completing) && !_closing)))
 				return;
 			_pendingStreams = 0;
 			_generation++; // sentinels already queued describe streams that are no longer outstanding
