@@ -96,9 +96,11 @@ public abstract class when_projecting_registrations : IDisposable {
 		var before = Saved(catalog.Name, typeof(SectionAgg));
 
 		// Every write, not one: a write that threw is tried again as soon as the queue next empties.
+		// No CatchUp here — caught up means flushed, which a throwing store never is.
 		faulty.ThrowBeforeNextCommit(int.MaxValue);
+		var attempts = faulty.Attempts;
 		Enrol(_h.Open(), chem);
-		_h.CatchUp(catalog);
+		Harness.Eventually(() => faulty.Attempts > attempts, "no write was attempted");
 		Assert.Equal(0, _h.Sections().Get(chem)!.SeatsHeld);
 		Assert.Equal(before, Saved(catalog.Name, typeof(SectionAgg)));
 
