@@ -62,6 +62,7 @@ public sealed class when_saving_reports_the_write_position : IClassFixture<Strea
 		// At or after the write's last event: a store may report the write as a whole, which sits
 		// past the batch's last event, and a Position supports comparison only.
 		var tail = _conn.ReadStreamBackward(StreamOf(agg), -1, 1);
+		Assert.NotNull(tail);
 		var last = Assert.Single(tail.Events);
 		Assert.Equal(checkpoint.Version, last.EventNumber);
 		Assert.NotNull(last.Position);
@@ -70,7 +71,7 @@ public sealed class when_saving_reports_the_write_position : IClassFixture<Strea
 		// And before anything written later, so the checkpoint cuts the log between the two writes.
 		agg.ProduceEvents(1);
 		_repo.Save(agg);
-		var next = Assert.Single(_conn.ReadStreamBackward(StreamOf(agg), -1, 1).Events);
+		var next = Assert.Single(_conn.ReadStreamBackward(StreamOf(agg), -1, 1)!.Events);
 		Assert.True(checkpoint.Position!.Value < next.Position!.Value);
 	}
 

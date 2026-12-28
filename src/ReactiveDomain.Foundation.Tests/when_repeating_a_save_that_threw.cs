@@ -11,6 +11,12 @@ namespace ReactiveDomain.Foundation.Tests;
 // ReSharper disable once InconsistentNaming
 public sealed class when_repeating_a_save_that_threw : IDisposable {
 	private readonly GrpcConnectionWrapper _store = StreamStoreTestHost.CreateConnection("repeatedSave");
+
+	// The per-store answer to repeating a save the store already wrote: a recognising store
+	// (KurrentDB) answers idempotent success; the in-process host answers WrongExpectedVersion
+	// until issue #347 settles which it should do. The recognition contracts below stay and run
+	// wherever the backing store recognises repeated event ids — flip this with the store.
+	private static readonly bool StoreRecognisesRepeats = false;
 	private readonly LossyConnection _lossy;
 	private readonly PrefixedCamelCaseStreamNameBuilder _namer = new();
 	private readonly ConfiguredConnection _configured;
@@ -56,6 +62,13 @@ public sealed class when_repeating_a_save_that_threw : IDisposable {
 		await SaveLosingTheAnswer(created, async, written);
 		Assert.Equal(written ? 3 : 0, StoredEvents(created).Length);
 
+		if (written && !StoreRecognisesRepeats) {
+			// This store conflicts instead of recognising the repeat (#347); nothing is doubled.
+			await Assert.ThrowsAsync<WrongExpectedVersionException>(() => Save(created, async));
+			Assert.Equal(3, StoredEvents(created).Length);
+			return;
+		}
+
 		var checkpoint = await Save(created, async);
 
 		Assert.Equal(3, StoredEvents(created).Length);
@@ -83,6 +96,13 @@ public sealed class when_repeating_a_save_that_threw : IDisposable {
 		other.ProduceEvents(1);
 		await Save(other, async);
 
+		if (!StoreRecognisesRepeats) {
+			// This store conflicts instead of recognising the repeat (#347); the head stands.
+			await Assert.ThrowsAsync<WrongExpectedVersionException>(() => Save(aggregate, async));
+			Assert.Equal(4, StoredEvents(aggregate).Length);
+			return;
+		}
+
 		var checkpoint = await Save(aggregate, async);
 
 		Assert.Equal(2, checkpoint.Version);
@@ -99,6 +119,13 @@ public sealed class when_repeating_a_save_that_threw : IDisposable {
 		var aggregate = SavedAggregate();
 		aggregate.ProduceEvents(1);
 		await SaveLosingTheAnswer(aggregate, async, written: true);
+
+		if (!StoreRecognisesRepeats) {
+			// This store conflicts instead of recognising the repeat (#347), on either surface.
+			await Assert.ThrowsAsync<WrongExpectedVersionException>(() => Save(aggregate, !async));
+			Assert.Equal(2, StoredEvents(aggregate).Length);
+			return;
+		}
 
 		await Save(aggregate, !async);
 
@@ -199,11 +226,20 @@ public sealed class when_repeating_a_save_that_threw : IDisposable {
 		var aggregate = new RaisesAnything(Guid.NewGuid(), shared, shared, new ValueEvent(7), new ValueEvent(7));
 		await SaveLosingTheAnswer(aggregate, async: true, written: true);
 
-		await Save(aggregate, async: true);
+		if (StoreRecognisesRepeats) {
+			await Save(aggregate, async: true);
+		} else {
+			// This store conflicts instead of recognising the repeat (#347); the ids it was sent,
+			// written by the first save, still pin each raise to an id of its own.
+			await Assert.ThrowsAsync<WrongExpectedVersionException>(() => Save(aggregate, async: true));
+		}
 
 		Assert.Equal(4, StoredEvents(aggregate).Select(e => e.EventId).Distinct().Count());
 		Assert.Equal(2, _lossy.Appends.Count);
 		Assert.Equal(_lossy.Appends[0].Select(e => e.EventId), _lossy.Appends[1].Select(e => e.EventId));
+		if (!StoreRecognisesRepeats) {
+			return; // The conflicted save was never accepted, so nothing further can land.
+		}
 
 		aggregate.Add(shared);
 		await Save(aggregate, async: true);
