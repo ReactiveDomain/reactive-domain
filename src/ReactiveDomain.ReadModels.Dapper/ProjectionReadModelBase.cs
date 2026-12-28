@@ -13,7 +13,7 @@ namespace ReactiveDomain.ReadModels;
 /// <remarks>
 /// <para>Handlers change rows in memory and record them on a table's buffer; nothing is written while
 /// catching up. <see cref="BufferedReadModelBase"/> then calls <see cref="Flush"/> once at the live
-/// transition and once per event after that, with the checkpoints of exactly what was applied, and
+/// transition and after each later event that recorded a change, with the checkpoints of exactly what was applied, and
 /// the rows and those checkpoints commit in one transaction. A restart therefore resumes after the
 /// last event whose rows were written, never before it (counting an event twice) or after it
 /// (losing one).</para>
@@ -164,13 +164,13 @@ public abstract class ProjectionReadModelBase : BufferedReadModelBase {
 		private readonly Dictionary<(object Handler, Type Message), object> _guards = [];
 
 		public IDisposable Subscribe<T>(IHandle<T> handler, bool includeDerived = true) where T : class, IMessage {
-			var subscription = inner.Subscribe(Guard(handler), includeDerived);
-			return new Release<T>(this, handler, subscription);
+			var guard = Guard(handler);
+			return new Release<T>(this, handler, guard, inner.Subscribe(guard, includeDerived));
 		}
 
 		public IDisposable SubscribeToAll(IHandle<IMessage> handler) {
-			var subscription = inner.SubscribeToAll(Guard(handler));
-			return new Release<IMessage>(this, handler, subscription);
+			var guard = Guard(handler);
+			return new Release<IMessage>(this, handler, guard, inner.SubscribeToAll(guard));
 		}
 
 		public void Unsubscribe<T>(IHandle<T> handler) where T : class, IMessage {
@@ -198,11 +198,20 @@ public abstract class ProjectionReadModelBase : BufferedReadModelBase {
 				return _guards.Remove(((object)handler, typeof(T)), out var guard) ? guard : null;
 		}
 
+		private void Forget<T>(IHandle<T> handler, IHandle<T> guard) where T : class, IMessage {
+			lock (_gate) {
+				var key = ((object)handler, typeof(T));
+				if (_guards.TryGetValue(key, out var current) && ReferenceEquals(current, guard))
+					_guards.Remove(key);
+			}
+		}
+
 		/// <summary>Detaching forgets the guard too, so the handler can subscribe again.</summary>
-		private sealed class Release<T>(GuardedStream stream, IHandle<T> handler, IDisposable subscription) : IDisposable
+		/// <remarks>Only its own guard: the handler may have been detached and subscribed again since.</remarks>
+		private sealed class Release<T>(GuardedStream stream, IHandle<T> handler, IHandle<T> guard, IDisposable subscription) : IDisposable
 			where T : class, IMessage {
 			public void Dispose() {
-				stream.Forget(handler);
+				stream.Forget(handler, guard);
 				subscription.Dispose();
 			}
 		}

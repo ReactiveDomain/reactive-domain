@@ -118,6 +118,8 @@ public abstract class when_projecting_counts : IDisposable {
 
 		Harness.Eventually(() => rm.Fault is not null, "the projection did not stop");
 		Assert.IsType<InvalidOperationException>(rm.Fault);
+		// The event after the failed one is only shown to be ignored once it has been delivered.
+		H.CatchUp(rm);
 		Assert.Equal(1, Written(thing));
 		Assert.Equal(checkpoint, Saved(rm.Name));
 	}
@@ -175,6 +177,10 @@ public abstract class when_projecting_counts : IDisposable {
 		H.CatchUp(rm);
 		Assert.True(freshness.CaughtUp(nameof(CountsRM), typeof(ThingAgg)));
 	}
+
+	[SkippableFact]
+	public void freshness_over_no_categories_is_refused_rather_than_answered() =>
+		Assert.Throws<ArgumentException>(() => new ProjectionFreshness(H.Connection, H.Db).CaughtUp(nameof(CountsRM)));
 }
 
 // ReSharper disable once InconsistentNaming

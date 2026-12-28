@@ -68,6 +68,10 @@ public sealed class PostgresFixture : IAsyncLifetime {
 				id    UUID    PRIMARY KEY,
 				total INTEGER NOT NULL
 			);
+
+			CREATE TABLE members (
+				id UUID PRIMARY KEY
+			);
 			""");
 	}
 

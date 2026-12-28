@@ -18,6 +18,12 @@ public sealed class OrderRow {
 	public int[] Sizes { get; set; } = [];
 }
 
+/// <summary>A row that is nothing but its key, as a membership table's is.</summary>
+[Table("members")]
+public sealed class MemberRow {
+	[Key] public Guid Id { get; set; }
+}
+
 /// <summary>What <see cref="CountsRM"/> keeps per thing.</summary>
 [Table("thing_counts")]
 public sealed class ThingCountRow {

@@ -46,6 +46,18 @@ public abstract class when_storing_rows {
 	}
 
 	[SkippableFact]
+	public void a_row_that_is_only_its_key_can_be_upserted_again() {
+		var db = NewDb();
+		var store = db.Rows<Guid, MemberRow>();
+		var member = new MemberRow { Id = Guid.NewGuid() };
+
+		db.InTransaction(scope => store.Upsert(scope, member));
+		db.InTransaction(scope => store.Upsert(scope, member));
+
+		Assert.Equal(member.Id, Assert.Single(store.All()).Id);
+	}
+
+	[SkippableFact]
 	public void an_insert_never_overwrites_and_says_whether_it_wrote() {
 		var db = NewDb();
 		var store = db.Rows<Guid, OrderRow>();
@@ -207,11 +219,27 @@ public abstract class when_storing_rows {
 	}
 
 	[SkippableFact]
+	public void finding_by_many_values_including_null_finds_the_rows_holding_null() {
+		var db = NewDb();
+		var blank = Row();
+		var paid = Row();
+		paid.Note = "paid";
+		var other = Row();
+		other.Note = "other";
+		Write(db, blank, paid, other);
+		var store = db.Rows<Guid, OrderRow>();
+
+		Assert.Equal(new[] { blank.Id, paid.Id }.Order(), store.FindIn("note", new[] { null, "paid" }).Select(r => r.Id).Order());
+		Assert.Equal([paid.Id], store.FindIn("note", new[] { "paid" }).Select(r => r.Id));
+	}
+
+	[SkippableFact]
 	public void naming_a_column_the_row_does_not_have_throws_before_any_sql() {
 		var store = NewDb().Rows<Guid, OrderRow>();
 
 		Assert.Throws<ArgumentException>(() => store.FindBy(Match.Eq("username", "Pat")));
 		Assert.Throws<ArgumentException>(() => store.FindIn("username", new[] { "Pat" }));
+		Assert.Throws<ArgumentException>(() => store.FindIn("username", Array.Empty<string>()));
 	}
 
 	[SkippableFact]
@@ -232,6 +260,21 @@ public abstract class when_storing_rows {
 		Assert.Equal(5, first.Total);
 		Assert.Equal(expected[..3], first.Items.Select(r => r.Id));
 		Assert.Equal(expected[3..], second.Items.Select(r => r.Id));
+	}
+
+	[SkippableFact]
+	public void a_page_sorts_null_after_every_value_and_first_when_descending() {
+		var db = NewDb();
+		var blank = Row();
+		var a = Row();
+		a.Note = "a";
+		var b = Row();
+		b.Note = "b";
+		Write(db, blank, b, a);
+		var store = db.Rows<Guid, OrderRow>();
+
+		Assert.Equal([a.Id, b.Id, blank.Id], store.Page(null, [new OrderBy("note")], 0, 10).Items.Select(r => r.Id));
+		Assert.Equal([blank.Id, b.Id, a.Id], store.Page(null, [new OrderBy("note", Descending: true)], 0, 10).Items.Select(r => r.Id));
 	}
 
 	/// <summary>The SQL half and the predicate half of one filter keep the same rows.</summary>
