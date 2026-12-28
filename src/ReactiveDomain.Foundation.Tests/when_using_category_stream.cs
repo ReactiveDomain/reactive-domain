@@ -519,7 +519,7 @@ public sealed class when_using_category_stream : IClassFixture<StreamStoreConnec
 		relay.Dispose();
 		// Waited on rather than assumed: the release is a queued message, and asserting before it is
 		// handled would pass whether or not it was stamped.
-		AssertEx.IsOrBecomesTrue(() => subscriber.Idle && subscriber.MessageCount == 0,
+		AssertEx.IsOrBecomesTrue(() => subscriber.MessageCount == 0 && subscriber.Idle,
 			TestTimeouts.ThrottleWaitFor, "The release was never handled.");
 
 		Assert.False(live.IsCompleted,

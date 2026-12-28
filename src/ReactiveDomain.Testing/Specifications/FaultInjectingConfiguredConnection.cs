@@ -16,7 +16,7 @@ public sealed class InjectedSaveException(IEventSource aggregate)
 /// <summary>
 /// An <see cref="IConfiguredConnection"/> decorator for deterministically exercising save-failure
 /// and compensation paths: repositories it hands out throw <see cref="InjectedSaveException"/>
-/// from Save when <paramref name="shouldFail"/> returns true for the aggregate being saved.
+/// from Save and SaveAsync when <paramref name="shouldFail"/> returns true for the aggregate being saved.
 /// Reads, listeners, and readers pass through untouched.
 /// </summary>
 public sealed class FaultInjectingConfiguredConnection(
@@ -30,12 +30,30 @@ public sealed class FaultInjectingConfiguredConnection(
 	public IListener GetQueuedListener(string name) => inner.GetQueuedListener(name);
 	public IStreamReader GetReader(string name, Action<IMessage> handle) => inner.GetReader(name, handle);
 
+	/// <inheritdoc/>
+	public IListenerAsync GetAsyncListener(string name) => inner.GetAsyncListener(name);
+
+	/// <inheritdoc/>
+	public IListenerAsync GetAsyncQueuedListener(string name) => inner.GetAsyncQueuedListener(name);
+
+	/// <inheritdoc/>
+	public IStreamReaderAsync GetAsyncReader(string name, Action<IMessage> handle) => inner.GetAsyncReader(name, handle);
+
 	public IRepository GetRepository(bool caching = false, Func<Guid>? currentPolicyUserId = null) =>
 		new FaultInjectingRepository(inner.GetRepository(caching, currentPolicyUserId), shouldFail);
 
 	public ICorrelatedRepository GetCorrelatedRepository(
 		IRepository? baseRepository = null, bool caching = false, Func<Guid>? currentPolicyUserId = null) =>
 		inner.GetCorrelatedRepository(baseRepository ?? GetRepository(caching, currentPolicyUserId));
+
+	/// <inheritdoc/>
+	public IRepositoryAsync GetAsyncRepository(Func<Guid>? currentPolicyUserId = null) =>
+		new FaultInjectingRepositoryAsync(inner.GetAsyncRepository(currentPolicyUserId), shouldFail);
+
+	/// <inheritdoc/>
+	public ICorrelatedRepositoryAsync GetAsyncCorrelatedRepository(
+		IRepositoryAsync? baseRepository = null, Func<Guid>? currentPolicyUserId = null) =>
+		inner.GetAsyncCorrelatedRepository(baseRepository ?? GetAsyncRepository(currentPolicyUserId));
 
 	private sealed class FaultInjectingRepository(IRepository inner, Func<IEventSource, bool> shouldFail) : IRepository {
 		public bool TryGetById<TAggregate>(Guid id, [NotNullWhen(true)] out TAggregate? aggregate, int version = int.MaxValue)
@@ -54,5 +72,31 @@ public sealed class FaultInjectingConfiguredConnection(
 
 		public void Delete(IEventSource aggregate) => inner.Delete(aggregate);
 		public void HardDelete(IEventSource aggregate) => inner.HardDelete(aggregate);
+	}
+
+	private sealed class FaultInjectingRepositoryAsync(IRepositoryAsync inner, Func<IEventSource, bool> shouldFail)
+		: IRepositoryAsync {
+		public Task<TAggregate> GetByIdAsync<TAggregate>(Guid id, int version = int.MaxValue,
+			CancellationToken cancellationToken = default) where TAggregate : class, IEventSource =>
+			inner.GetByIdAsync<TAggregate>(id, version, cancellationToken);
+
+		public Task<TAggregate?> TryGetByIdAsync<TAggregate>(Guid id, int version = int.MaxValue,
+			CancellationToken cancellationToken = default) where TAggregate : class, IEventSource =>
+			inner.TryGetByIdAsync<TAggregate>(id, version, cancellationToken);
+
+		public Task<StreamCheckpoint> SaveAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
+			shouldFail(aggregate)
+				? Task.FromException<StreamCheckpoint>(new InjectedSaveException(aggregate))
+				: inner.SaveAsync(aggregate, cancellationToken);
+
+		public Task UpdateAsync<TAggregate>(TAggregate aggregate, int version = int.MaxValue,
+			CancellationToken cancellationToken = default) where TAggregate : class, IEventSource =>
+			inner.UpdateAsync(aggregate, version, cancellationToken);
+
+		public Task DeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
+			inner.DeleteAsync(aggregate, cancellationToken);
+
+		public Task HardDeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
+			inner.HardDeleteAsync(aggregate, cancellationToken);
 	}
 }

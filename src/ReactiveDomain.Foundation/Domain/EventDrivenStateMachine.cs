@@ -6,6 +6,7 @@ namespace ReactiveDomain;
 /// </summary>
 public abstract class EventDrivenStateMachine : IEventSource {
 	private readonly EventRecorder _recorder;
+	private bool _takeInProgress;
 	protected readonly EventRouter Router;
 	public bool HasRecordedEvents => _recorder.HasRecordedEvents;
 
@@ -47,6 +48,7 @@ public abstract class EventDrivenStateMachine : IEventSource {
 		if (Version != expectedVersion) {
 			throw new InvalidOperationException("Expected version mismatch when updating ");
 		}
+		ThrowIfTakeInProgress();
 
 		foreach (var @event in events) {
 			Version++;
@@ -79,12 +81,44 @@ public abstract class EventDrivenStateMachine : IEventSource {
 	/// </remarks>
 	public void TakeEvents(Action<object[]> persist) {
 		ArgumentNullException.ThrowIfNull(persist);
+		ThrowIfTakeInProgress();
 		TakeEventStarted();
 		var records = _recorder.RecordedEvents;
 		persist(records);
+		CompleteTake(records.Length);
+	}
+
+	/// <inheritdoc cref="IEventSource.TakeEventsAsync"/>
+	/// <remarks>
+	/// Runs the same steps as <see cref="TakeEvents(Action{object[]})"/>. Raising, updating or taking
+	/// again before the returned task completes throws <see cref="InvalidOperationException"/>.
+	/// </remarks>
+	public async Task TakeEventsAsync(Func<object[], Task> persist) {
+		ArgumentNullException.ThrowIfNull(persist);
+		ThrowIfTakeInProgress();
+		TakeEventStarted();
+		var records = _recorder.RecordedEvents;
+		_takeInProgress = true;
+		try {
+			await persist(records).ConfigureAwait(false);
+		} finally {
+			_takeInProgress = false;
+		}
+		CompleteTake(records.Length);
+	}
+
+	private void CompleteTake(int taken) {
 		_recorder.Reset();
-		Version += records.Length;
+		Version += taken;
 		TakeEventsCompleted();
+	}
+
+	// Completing a take clears the whole recorder, so an event raised while one is awaited would be
+	// lost, and a second take would persist the same events twice.
+	private void ThrowIfTakeInProgress() {
+		if (_takeInProgress)
+			throw new InvalidOperationException(
+				"This instance is being saved. Await the save before raising, updating or saving again.");
 	}
 	protected virtual void TakeEventStarted() { }
 	protected virtual void TakeEventsCompleted() { }
@@ -135,7 +169,9 @@ public abstract class EventDrivenStateMachine : IEventSource {
 	/// Raises the specified <paramref name="event"/> - applies it to this instance and records it in its history.
 	/// </summary>
 	/// <param name="event">The event to apply and record.</param>
+	/// <exception cref="InvalidOperationException">An asynchronous save of this instance has not completed.</exception>
 	protected void Raise(object @event) {
+		ThrowIfTakeInProgress();
 		OnEventRaised(@event);
 		Router.Route(@event);
 		_recorder.Record(@event);

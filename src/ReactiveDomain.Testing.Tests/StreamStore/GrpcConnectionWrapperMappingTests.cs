@@ -3,12 +3,13 @@ using ReactiveDomain.EventStore;
 using Xunit;
 using EsdbPosition = KurrentDB.Client.Position;
 using EsdbStreamPosition = KurrentDB.Client.StreamPosition;
+using Reply = ReactiveDomain.Testing.Tests.StreamStore.ScriptedGrpcStore.Reply;
 
 namespace ReactiveDomain.Testing.Tests.StreamStore;
 
 /// <summary>
 /// Pins <see cref="GrpcConnectionWrapper.ToRecordedEvent"/>: ProjectedEvent tagging,
-/// CreatedEpoch Unix-ms, Position from OriginalPosition, and null-event skip.
+/// CreatedEpoch Unix-ms, Position from OriginalPosition, null-event skip, and hard-deleted streams.
 /// </summary>
 public sealed class GrpcConnectionWrapperMappingTests {
 	private static Dictionary<string, string> Meta(string type, string contentType = "application/json") => new() {
@@ -76,4 +77,99 @@ public sealed class GrpcConnectionWrapperMappingTests {
 		Assert.NotEqual(source.Created.Ticks, delivered.CreatedEpoch);
 		Assert.Equal(((DateTimeOffset)source.Created).ToUnixTimeMilliseconds(), delivered.CreatedEpoch);
 	}
+
+	private const string Deleted = "account-123";
+
+	private static GrpcConnectionWrapper Scripted(params Reply[] replies) {
+		var remaining = new Queue<Reply>(replies);
+		return new ScriptedGrpcStore { Answer = (_, _) => Task.FromResult(remaining.Dequeue()) }.Connect();
+	}
+
+	[Fact]
+	public void reading_a_hard_deleted_stream_forward_gives_a_deleted_slice() {
+		using var connection = Scripted(Reply.StreamDeleted(Deleted));
+
+		var slice = connection.ReadStreamForward(Deleted, 0, 1);
+
+		Assert.IsType<StreamDeletedSlice>(slice);
+		Assert.Equal(Deleted, slice.Stream);
+	}
+
+	[Fact]
+	public void reading_a_hard_deleted_stream_backward_gives_a_deleted_slice() {
+		using var connection = Scripted(Reply.StreamDeleted(Deleted));
+
+		var slice = connection.ReadStreamBackward(Deleted, ReactiveDomain.StreamPosition.End, 1);
+
+		Assert.IsType<StreamDeletedSlice>(slice);
+		Assert.Equal(Deleted, slice.Stream);
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void a_stream_hard_deleted_before_its_end_is_looked_up_reads_as_deleted(bool forward) {
+		using var connection = Scripted(Reply.Messages(ScriptedGrpcStore.NothingRead()), Reply.StreamDeleted(Deleted));
+
+		var slice = forward
+			? connection.ReadStreamForward(Deleted, 0, 1)
+			: connection.ReadStreamBackward(Deleted, ReactiveDomain.StreamPosition.End, 1);
+
+		Assert.IsType<StreamDeletedSlice>(slice);
+	}
+
+	[Fact]
+	public void appending_to_a_hard_deleted_stream_throws_stream_deleted() {
+		using var connection = Scripted(Reply.StreamDeleted(Deleted));
+
+		var thrown = Assert.Throws<ReactiveDomain.StreamDeletedException>(
+			() => connection.AppendToStream(Deleted, ExpectedVersion.Any, null, NewEvent()));
+
+		Assert.Equal(new StreamName(Deleted), thrown.Stream);
+		Assert.IsType<KurrentDB.Client.StreamDeletedException>(thrown.InnerException);
+	}
+
+	[Fact]
+	public async Task appending_async_to_a_hard_deleted_stream_throws_stream_deleted() {
+		using var connection = Scripted(Reply.StreamDeleted(Deleted));
+
+		var thrown = await Assert.ThrowsAsync<ReactiveDomain.StreamDeletedException>(
+			() => connection.AppendToStreamAsync(Deleted, ExpectedVersion.Any, [NewEvent()]));
+
+		Assert.Equal(new StreamName(Deleted), thrown.Stream);
+		Assert.IsType<KurrentDB.Client.StreamDeletedException>(thrown.InnerException);
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void deleting_a_hard_deleted_stream_throws_stream_deleted(bool hard) {
+		using var connection = Scripted(Reply.StreamDeleted(Deleted));
+
+		var thrown = Assert.Throws<ReactiveDomain.StreamDeletedException>(() => {
+			if (hard)
+				connection.HardDeleteStream(Deleted, ExpectedVersion.Any);
+			else
+				connection.DeleteStream(Deleted, ExpectedVersion.Any);
+		});
+
+		Assert.Equal(new StreamName(Deleted), thrown.Stream);
+		Assert.IsType<KurrentDB.Client.StreamDeletedException>(thrown.InnerException);
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task deleting_async_a_hard_deleted_stream_throws_stream_deleted(bool hard) {
+		using var connection = Scripted(Reply.StreamDeleted(Deleted));
+
+		var thrown = await Assert.ThrowsAsync<ReactiveDomain.StreamDeletedException>(() => hard
+			? connection.HardDeleteStreamAsync(Deleted, ExpectedVersion.Any)
+			: connection.DeleteStreamAsync(Deleted, ExpectedVersion.Any));
+
+		Assert.Equal(new StreamName(Deleted), thrown.Stream);
+		Assert.IsType<KurrentDB.Client.StreamDeletedException>(thrown.InnerException);
+	}
+
+	private static ReactiveDomain.EventData NewEvent() => new(Guid.NewGuid(), "Scripted", true, [1], [2]);
 }

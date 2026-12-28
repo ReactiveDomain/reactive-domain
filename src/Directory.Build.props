@@ -58,7 +58,7 @@
 		<RestorePackagesPath>$(MSBuildThisFileDirectory)..\dependencies\</RestorePackagesPath>
 	</PropertyGroup>
 	<PropertyGroup>
-		<LibTargetFrameworks>net8.0;net10.0</LibTargetFrameworks>
-		<TestTargetFrameworks>net8.0;net10.0</TestTargetFrameworks>
+		<LibTargetFrameworks Condition="'$(LibTargetFrameworks)' == ''">net8.0;net10.0</LibTargetFrameworks>
+		<TestTargetFrameworks Condition="'$(TestTargetFrameworks)' == ''">net8.0;net10.0</TestTargetFrameworks>
 	</PropertyGroup>
 </Project>

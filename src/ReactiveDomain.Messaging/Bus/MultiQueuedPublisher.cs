@@ -6,13 +6,23 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 	private readonly MultiQueuedHandler? _publishQueue;
 	private readonly LaterService _laterService;
 	private readonly InMemoryBus _timeoutBus;
+	// The publisher whose queue thread this is, while that thread hands a message to the bus.
+	[ThreadStatic] private static MultiQueuedPublisher? _handlingOn;
 	public bool Idle => _publishQueue?.Idle ?? true;
 	/// <summary>
 	/// Creates a publisher that publishes to <paramref name="bus"/>, and sends commands with the
 	/// default timeouts supplied here.
 	/// </summary>
 	/// <param name="bus">The bus messages are published on.</param>
-	/// <param name="queueCount">The number of publish queues; zero publishes on the calling thread.</param>
+	/// <param name="queueCount">The number of publish queues; zero publishes on the calling thread. With
+	/// queues, handlers run on the publisher's own threads: ambient <see cref="AsyncLocal{T}"/> state set by
+	/// the sender does not cross the queue, so anything a handler needs travels on the message. A command a
+	/// handler sends from one of these threads with <see cref="Send"/>, <see cref="TrySend"/> or
+	/// <see cref="SendAsync"/> runs inline on it rather than queueing behind its sender — so it runs before
+	/// anything the handler has already published — while <see cref="TrySendAsync"/> still enqueues, and a
+	/// queue-affine command always goes to its own queue. A handler hosted on its own queue (a
+	/// <see cref="QueuedSubscriber"/>) is not on one of these threads, and a command it sends to itself
+	/// still waits behind it.</param>
 	/// <param name="slowMsgThreshold">Diagnostic only: a publish-queue message that takes longer than
 	/// this is logged as slow. It is not a timeout and has no bearing on when a command fails.</param>
 	/// <param name="slowCmdThreshold">Diagnostic only: a command whose round trip exceeds this is logged
@@ -48,10 +58,19 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 			_publishQueue = new MultiQueuedHandler(
 				(int)queueCount,
 				_ => new QueuedHandler(
-					new AdHocHandler<IMessage>(bus.Publish),
+					new AdHocHandler<IMessage>(HandleFromQueue),
 					nameof(MultiQueuedPublisher),
 					slowMsgThreshold: slowMsgThreshold));
 			_publishQueue.Start();
+		}
+	}
+
+	private void HandleFromQueue(IMessage message) {
+		_handlingOn = this;
+		try {
+			_bus.Publish(message);
+		} finally {
+			_handlingOn = null;
 		}
 	}
 
@@ -127,12 +146,64 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 
 	}
 
+	/// <inheritdoc cref="ICommandPublisher.SendAsync"/>
+	/// <remarks>
+	/// With queues the caller is released as soon as the command is enqueued and resumes when the response
+	/// arrives — except on one of the publisher's own queue threads, where the handler runs inline before
+	/// this returns, so a handler that blocks on the task cannot wait behind itself. To fire and forget from
+	/// a handler, use <see cref="TrySendAsync"/>, which always enqueues. With <c>queueCount == 0</c> the
+	/// handler runs on the calling thread before this returns.
+	/// </remarks>
+	public Task<CommandResponse> SendAsync(ICommand command, TimeSpan? responseTimeout = null, TimeSpan? ackTimeout = null) {
+		TaskCompletionSource<CommandResponse> tcs;
+		try {
+			if (command.IsCanceled) {
+				var response = command.Canceled();
+				Publish(response);
+				return Task.FromResult(response);
+			}
+			tcs = Dispatch(command, responseTimeout, ackTimeout, inline: true);
+		} catch (Exception ex) {
+			return Task.FromResult(command.Fail(ex));
+		}
+		return AwaitResponse(command, tcs.Task);
+	}
+
+	/// <summary>Maps a faulted or canceled tracker task to the <see cref="Fail"/> that <see cref="TrySend"/> would return.</summary>
+	private static async Task<CommandResponse> AwaitResponse(ICommand command, Task<CommandResponse> response) {
+		try {
+			return await response.ConfigureAwait(false);
+		} catch (Exception ex) {
+			return command.Fail(ex);
+		}
+	}
+
 	private void Execute(
 		ICommand command,
 		out CommandResponse? response,
 		bool blocking = true,
 		TimeSpan? responseTimeout = null,
 		TimeSpan? ackTimeout = null) {
+		var tcs = Dispatch(command, responseTimeout, ackTimeout, inline: blocking);
+		if (!blocking) {
+			response = null;
+			return;
+		}
+		//blocking caller until result is set; GetResult rethrows the tracker's exception with its stack intact
+		response = tcs.Task.GetAwaiter().GetResult();
+	}
+
+	/// <summary>
+	/// Registers the command's tracker and publishes the command; the returned source completes with the
+	/// response. <paramref name="inline"/> is true for the sends whose caller consumes the response, which
+	/// may run the handler on this thread when it is one of the publisher's own queue threads, and false
+	/// for fire-and-forget.
+	/// </summary>
+	private TaskCompletionSource<CommandResponse> Dispatch(
+		ICommand command,
+		TimeSpan? responseTimeout,
+		TimeSpan? ackTimeout,
+		bool inline) {
 
 		TaskCompletionSource<CommandResponse>? tcs = null;
 		try {
@@ -151,25 +222,24 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 			//n.b. if this does not throw result will be set asynchronously 
 			//in the registered handler in the _manager 
 
-			Publish(command);
+			// On one of this publisher's own queue threads the sender is a handler, and a response is
+			// consumed by blocking that thread: queued, the command could land behind its own sender
+			// and only time out. So response-bearing sends run inline there — and only those: a
+			// fire-and-forget TrySendAsync keeps its enqueue-and-return contract (running the handler
+			// before returning would add the child's whole duration to the sender's round trip), and
+			// a queue-affine command always goes through the queues that serialize its key, even
+			// though a blocking nested send of one can then wait behind its own sender.
+			if (inline && ReferenceEquals(_handlingOn, this) && command is not IQueueAffineMessage)
+				_bus.Publish(command);
+			else
+				Publish(command);
 		} catch (Exception ex) {
-			tcs.SetResult(command.Fail(ex));
+			// Not tcs.SetResult: completing the source around the tracker strands the tracker in the
+			// manager's pending list, and the later timeouts cannot cancel an already-completed source.
+			_manager.Handle(command.Fail(ex));
 			throw;
 		}
-
-		if (!blocking) {
-			response = null;
-			return;
-		}
-		try {
-			//blocking caller until result is set 
-			response = tcs.Task.Result;
-		} catch (AggregateException aggEx) {
-			if (aggEx.InnerException != null) {
-				throw aggEx.InnerException;
-			}
-			throw;
-		}
+		return tcs;
 	}
 
 	protected virtual void Dispose(bool disposing) {
