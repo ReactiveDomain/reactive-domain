@@ -6,7 +6,11 @@ namespace ReactiveDomain.ReadModels.Tests;
 /// <summary>Rebuilds: reset keys claimed once, one projection rebuilt alone. Postgres only, as the reset is.</summary>
 [Collection(PostgresCollection.Name)]
 // ReSharper disable once InconsistentNaming
-public sealed class when_resetting_projections_in_postgres(PostgresFixture postgres) {
+public sealed class when_resetting_projections_in_postgres(PostgresFixture postgres) : IDisposable {
+	private readonly TestDatabases _databases = new(postgres);
+
+	public void Dispose() => _databases.Dispose();
+
 	private static void Seed(IProjectionDb db, string projection, Guid thing) {
 		var store = db.Rows<Guid, ThingCountRow>();
 		db.InTransaction(scope => {
@@ -17,7 +21,7 @@ public sealed class when_resetting_projections_in_postgres(PostgresFixture postg
 
 	[SkippableFact]
 	public void a_reset_key_rebuilds_the_projections_once_and_a_new_key_rebuilds_again() {
-		var dataSource = postgres.NewDatabase();
+		var dataSource = _databases.New();
 		var db = new PostgresProjectionDb(dataSource);
 		var thing = Guid.NewGuid();
 		Seed(db, nameof(CountsRM), thing);
@@ -36,7 +40,7 @@ public sealed class when_resetting_projections_in_postgres(PostgresFixture postg
 
 	[SkippableFact]
 	public async Task instances_starting_together_with_a_new_key_reset_once() {
-		var dataSource = postgres.NewDatabase();
+		var dataSource = _databases.New();
 
 		var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
 			Task.Run(() => ProjectionReset.ResetOnce(dataSource, "deploy-1", typeof(CountsRM)))));
@@ -48,7 +52,7 @@ public sealed class when_resetting_projections_in_postgres(PostgresFixture postg
 	public async Task instances_starting_together_on_an_empty_database_all_create_the_schema() {
 		// Several rounds: the creators have to collide inside the catalog for the unguarded form to fail.
 		for (var round = 0; round < 5; round++) {
-			var dataSource = postgres.NewEmptyDatabase();
+			var dataSource = _databases.NewEmpty();
 
 			await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => ProjectionSchema.Create(dataSource,
 				(connection, transaction) => connection.Execute("CREATE TABLE IF NOT EXISTS app_rows (id UUID PRIMARY KEY)", transaction: transaction)))));
@@ -64,7 +68,7 @@ public sealed class when_resetting_projections_in_postgres(PostgresFixture postg
 	/// </summary>
 	[SkippableFact]
 	public void a_projection_still_running_at_the_reset_writes_nothing_back_and_its_replacement_rebuilds_everything() {
-		var dataSource = postgres.NewDatabase();
+		var dataSource = _databases.New();
 		using var h = new Harness(new PostgresProjectionDb(dataSource));
 		var first = h.Count(by: 5);
 		var old = h.Start(new CountsRM(h.Connection, h.Db));
@@ -84,7 +88,7 @@ public sealed class when_resetting_projections_in_postgres(PostgresFixture postg
 
 	[SkippableFact]
 	public void rebuilding_one_projection_leaves_the_others_checkpoints_alone() {
-		var dataSource = postgres.NewDatabase();
+		var dataSource = _databases.New();
 		var db = new PostgresProjectionDb(dataSource);
 		var thing = Guid.NewGuid();
 		Seed(db, nameof(CountsRM), thing);
@@ -99,7 +103,7 @@ public sealed class when_resetting_projections_in_postgres(PostgresFixture postg
 
 	[SkippableFact]
 	public void creating_the_schema_again_changes_nothing() {
-		var dataSource = postgres.NewDatabase();
+		var dataSource = _databases.New();
 		var db = new PostgresProjectionDb(dataSource);
 		db.InTransaction(scope => db.Checkpoints.Save(scope, "p", [new StreamCheckpoint("s", 1)]));
 
