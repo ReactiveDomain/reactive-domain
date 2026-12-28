@@ -95,16 +95,17 @@ public abstract class when_projecting_registrations : IDisposable {
 		var catalog = _h.StartCatalog(faulty);
 		var before = Saved(catalog.Name, typeof(SectionAgg));
 
-		faulty.ThrowBeforeNextCommit();
+		// Every write, not one: a write that threw is tried again as soon as the queue next empties.
+		faulty.ThrowBeforeNextCommit(int.MaxValue);
 		Enrol(_h.Open(), chem);
 		_h.CatchUp(catalog);
 		Assert.Equal(0, _h.Sections().Get(chem)!.SeatsHeld);
 		Assert.Equal(before, Saved(catalog.Name, typeof(SectionAgg)));
 
-		Enrol(_h.Open(), chem);
+		faulty.ThrowBeforeNextCommit(0);
 		_h.CatchUp(catalog);
 
-		Harness.Eventually(() => _h.Sections().Get(chem)!.SeatsHeld == 2, "the buffered reservation was not written");
+		Assert.Equal(1, _h.Sections().Get(chem)!.SeatsHeld);
 		Assert.Equal(LastEventIn(typeof(SectionAgg)), Saved(catalog.Name, typeof(SectionAgg)));
 	}
 
