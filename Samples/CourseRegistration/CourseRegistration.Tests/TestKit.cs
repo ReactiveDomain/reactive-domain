@@ -1,6 +1,7 @@
 using CourseRegistration.Domain;
 using CourseRegistration.ReadModels;
 using ReactiveDomain;
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
@@ -42,13 +43,13 @@ internal static class Aggregates {
 }
 
 /// <summary>
-/// The whole system in one process: RD's in-memory stream store, a dispatcher, the registration
+/// The whole system in one process: RD's in-process stream store, a dispatcher, the registration
 /// service, the process manager, and read models over whichever <see cref="IProjectionDb"/> a test passes.
 /// </summary>
 internal sealed class Harness : IDisposable {
 	private readonly List<IDisposable> _owned = [];
 
-	public MockStreamStoreConnection Store { get; }
+	public GrpcConnectionWrapper Store { get; }
 	public IConfiguredConnection Connection { get; }
 	public CorrelatedStreamStoreRepository Repository { get; }
 	public Dispatcher Bus { get; }
@@ -56,7 +57,7 @@ internal sealed class Harness : IDisposable {
 	public RegistrationProcessRM? Process { get; private set; }
 
 	public Harness(IProjectionDb? db = null, bool withProcess = true) {
-		Store = new MockStreamStoreConnection(nameof(Harness));
+		Store = StreamStoreTestHost.CreateConnection(nameof(Harness));
 		Store.Connect();
 		Connection = new ConfiguredConnection(Store, new PrefixedCamelCaseStreamNameBuilder("reg"), new JsonMessageSerializer());
 		Repository = new CorrelatedStreamStoreRepository(Connection.StreamNamer, Store, Connection.Serializer);

@@ -13,10 +13,6 @@ public class StreamStoreReadTests : IClassFixture<StreamStoreConnectionFixture> 
 
 	public StreamStoreReadTests(StreamStoreConnectionFixture fixture) {
 		var streamNameBuilder = new PrefixedCamelCaseStreamNameBuilder("UnitTest");
-		var mockStreamStore = new MockStreamStoreConnection("Test");
-		mockStreamStore.Connect();
-
-		_stores.Add(mockStreamStore);
 		_stores.Add(fixture.Connection);
 
 		_streamName = streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
@@ -36,7 +32,7 @@ public class StreamStoreReadTests : IClassFixture<StreamStoreConnectionFixture> 
 	[Fact]
 	public void connection_name_is_set() {
 		const string name = "FooConnection";
-		var conn = new MockStreamStoreConnection(name);
+		using var conn = StreamStoreTestHost.CreateConnection(name);
 		Assert.Equal(name, conn.ConnectionName);
 	}
 	[Fact]
@@ -61,16 +57,19 @@ public class StreamStoreReadTests : IClassFixture<StreamStoreConnectionFixture> 
 	[Fact]
 	public void cannot_delete_system_streams() {
 		foreach (var conn in _stores) {
-			Assert.Throws<AggregateException>(() => conn.DeleteStream("$streams", ExpectedVersion.Any));
+			var refused = Assert.ThrowsAny<Exception>(() => conn.DeleteStream("$streams", ExpectedVersion.Any));
+			Assert.Contains("$streams", refused.Message);
 		}
 	}
 	[Fact]
-	public void can_delete_missing_streams() {
+	public void deleting_a_missing_stream_conflicts() {
 		foreach (var conn in _stores) {
 			var name = $"Missing-{Guid.NewGuid()}";
-			conn.DeleteStream(name, ExpectedVersion.Any);
-			conn.DeleteStream(name, ExpectedVersion.EmptyStream);
-			conn.DeleteStream(name, ExpectedVersion.NoStream);
+			// A soft delete marks existing data as deleted, and a stream that never existed has
+			// nothing to mark, so the store answers WrongExpectedVersion whatever version was
+			// expected — as KurrentDB does.
+			Assert.Throws<WrongExpectedVersionException>(() => conn.DeleteStream(name, ExpectedVersion.Any));
+			Assert.Throws<WrongExpectedVersionException>(() => conn.DeleteStream(name, ExpectedVersion.NoStream));
 
 			Assert.Throws<ArgumentOutOfRangeException>(
 				() => conn.DeleteStream(name, ExpectedVersion.StreamExists)
@@ -276,44 +275,27 @@ public class StreamStoreReadTests : IClassFixture<StreamStoreConnectionFixture> 
 				Assert.True(j == evt.MessageNumber, $"Expected {j} got {evt.MessageNumber}");
 				j--;
 			}
-			//start past the end and into events
+			//start past the end: the read clamps to the head, as KurrentDB does
 			startFrom = 11;
 			slice = conn.ReadStreamBackward(
 				_streamName,
 				startFrom,
 				count);
-			expectedCount = 2;
 			Assert.NotNull(slice);
-			Assert.True(expectedCount == slice.Events.Length, "Failed to read events backward");
+			Assert.True(count == slice.Events.Length, "Failed to read events backward");
 			Assert.Equal(startFrom, slice.FromEventNumber);
 			Assert.Equal(_lastEvent, slice.LastEventNumber);
-			Assert.Equal(startFrom - count, slice.NextEventNumber);
+			Assert.Equal(_lastEvent - count, slice.NextEventNumber);
 			Assert.False(slice.IsEndOfStream);
 			Assert.Equal(ReadDirection.Backward, slice.ReadDirection);
 			Assert.Equal(0, string.CompareOrdinal(_streamName, slice.Stream));
 			j = _lastEvent;
-			for (long i = 0; i < expectedCount; i++) {
+			for (long i = 0; i < count; i++) {
 				var evt = (ReadTestTestEvent?)_serializer.Deserialize(slice.Events[i]);
 				Assert.NotNull(evt);
 				Assert.True(j == evt.MessageNumber, $"Expected {j} got {evt.MessageNumber}");
 				j--;
 			}
-
-			//start past the end beyond the events
-			startFrom = 16;
-			slice = conn.ReadStreamBackward(
-				_streamName,
-				startFrom,
-				count);
-			expectedCount = 0;
-			Assert.NotNull(slice);
-			Assert.True(expectedCount == slice.Events.Length, "Failed to read events backward");
-			Assert.Equal(startFrom, slice.FromEventNumber);
-			Assert.Equal(_lastEvent, slice.LastEventNumber);
-			Assert.Equal(_lastEvent, slice.NextEventNumber);
-			Assert.False(slice.IsEndOfStream);
-			Assert.Equal(ReadDirection.Backward, slice.ReadDirection);
-			Assert.Equal(0, string.CompareOrdinal(_streamName, slice.Stream));
 		}
 	}
 	public record ReadTestTestEvent(int MessageNumber) : IMessage {

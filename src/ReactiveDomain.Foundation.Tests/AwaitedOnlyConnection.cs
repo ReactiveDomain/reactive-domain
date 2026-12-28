@@ -8,7 +8,7 @@ namespace ReactiveDomain.Foundation.Tests;
 /// A store whose reads and subscribes can only be awaited: the blocking ones throw. Its hooks hold or fail
 /// a call at a point the test chooses.
 /// </summary>
-internal sealed class AwaitedOnlyConnection(MockStreamStoreConnection inner) : IStreamStoreConnection, IStreamStoreConnectionAsync {
+internal sealed class AwaitedOnlyConnection(DroppableConnection inner) : IStreamStoreConnection, IStreamStoreConnectionAsync {
 	/// <summary>Awaited before each read of the stream it is given.</summary>
 	public Func<string, CancellationToken, Task>? BeforeRead { get; set; }
 	/// <summary>Awaited before each subscribe to the stream it is given.</summary>

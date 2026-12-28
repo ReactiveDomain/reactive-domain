@@ -99,7 +99,7 @@ public sealed class MockRepositoryTests : IDisposable,
 	public void create_mock_repository_without_a_prefix() {
 		var id = Guid.NewGuid();
 		var expectedStreamName = $"testAggregate-{id:n}";
-		var mockRepositoryWithoutPrefix = new MockRepositorySpecification(dataStore: new MockStreamStoreConnection(""));
+		var mockRepositoryWithoutPrefix = new MockRepositorySpecification("");
 		var categoryStreamName = mockRepositoryWithoutPrefix.StreamNameBuilder.GenerateForAggregate(typeof(TestAggregate), id);
 		Assert.Equal(expectedStreamName, categoryStreamName);
 		Assert.Empty(mockRepositoryWithoutPrefix.Schema);
@@ -110,7 +110,7 @@ public sealed class MockRepositoryTests : IDisposable,
 		const string prefix = "iamaprefix";
 		var id = Guid.NewGuid();
 		var expectedStreamName = $"{prefix}.testAggregate-{id:n}";
-		var mockRepositoryWithPrefix = new MockRepositorySpecification(dataStore: new MockStreamStoreConnection(prefix));
+		var mockRepositoryWithPrefix = new MockRepositorySpecification(prefix);
 		var categoryStreamName = mockRepositoryWithPrefix.StreamNameBuilder.GenerateForAggregate(typeof(TestAggregate), id);
 		Assert.Equal(expectedStreamName, categoryStreamName);
 		Assert.Equal(prefix, mockRepositoryWithPrefix.Schema);

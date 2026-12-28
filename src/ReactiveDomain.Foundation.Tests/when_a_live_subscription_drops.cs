@@ -12,7 +12,7 @@ namespace ReactiveDomain.Foundation.Tests;
 /// </summary>
 // ReSharper disable once InconsistentNaming
 public sealed class when_a_live_subscription_drops : IDisposable {
-	private readonly MockStreamStoreConnection _conn;
+	private readonly DroppableConnection _conn;
 	private readonly IConfiguredConnection _configured;
 	private readonly IEventSerializer _serializer = new JsonMessageSerializer();
 	private readonly IStreamNameBuilder _namer =
@@ -20,7 +20,7 @@ public sealed class when_a_live_subscription_drops : IDisposable {
 	private readonly List<IDisposable> _disposables = [];
 
 	public when_a_live_subscription_drops() {
-		_conn = new MockStreamStoreConnection(nameof(when_a_live_subscription_drops));
+		_conn = new DroppableConnection(nameof(when_a_live_subscription_drops));
 		_conn.Connect();
 		_configured = new ConfiguredConnection(_conn, _namer, _serializer);
 	}

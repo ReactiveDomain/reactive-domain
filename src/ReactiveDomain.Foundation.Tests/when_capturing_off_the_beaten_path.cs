@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
 using ReactiveDomain.Testing;
@@ -13,14 +14,14 @@ namespace ReactiveDomain.Foundation.Tests;
 // not yet say so.
 // ReSharper disable once InconsistentNaming
 public sealed class when_capturing_off_the_beaten_path : IDisposable {
-	private readonly MockStreamStoreConnection _conn;
+	private readonly GrpcConnectionWrapper _conn;
 	private readonly IEventSerializer _serializer = new JsonMessageSerializer();
 	private readonly IStreamNameBuilder _namer =
 		new PrefixedCamelCaseStreamNameBuilder(nameof(when_capturing_off_the_beaten_path));
 	private readonly IConfiguredConnection _configured;
 
 	public when_capturing_off_the_beaten_path() {
-		_conn = new MockStreamStoreConnection(nameof(when_capturing_off_the_beaten_path));
+		_conn = StreamStoreTestHost.CreateConnection(nameof(when_capturing_off_the_beaten_path));
 		_conn.Connect();
 		_configured = new ConfiguredConnection(_conn, _namer, _serializer);
 	}

@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
 using ReactiveDomain.Testing;
@@ -13,7 +14,7 @@ namespace ReactiveDomain.Foundation.Tests;
 // to the subscription being resumed.
 // ReSharper disable once InconsistentNaming
 public sealed class when_restoring_from_a_position : IDisposable {
-	private readonly MockStreamStoreConnection _conn;
+	private readonly GrpcConnectionWrapper _conn;
 	private readonly IEventSerializer _serializer = new JsonMessageSerializer();
 	private readonly IStreamNameBuilder _namer =
 		new PrefixedCamelCaseStreamNameBuilder(nameof(when_restoring_from_a_position));
@@ -21,7 +22,7 @@ public sealed class when_restoring_from_a_position : IDisposable {
 	private readonly string _stream;
 
 	public when_restoring_from_a_position() {
-		_conn = new MockStreamStoreConnection(nameof(when_restoring_from_a_position));
+		_conn = StreamStoreTestHost.CreateConnection(nameof(when_restoring_from_a_position));
 		_conn.Connect();
 		_configured = new ConfiguredConnection(_conn, _namer, _serializer);
 		_stream = _namer.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
@@ -65,13 +66,16 @@ public sealed class when_restoring_from_a_position : IDisposable {
 
 	private long ReplayFrom(Position from, string stream, Func<RecordedEvent, string> belongsTo) {
 		var applied = 0L;
+		using var caughtUp = new ManualResetEventSlim();
 		using var subscription = _conn.SubscribeToAllFrom(
 			from,
 			recorded => {
 				if (belongsTo(recorded) == stream && _serializer.Deserialize(recorded) is CountedEvent) {
 					applied++;
 				}
-			});
+			},
+			liveProcessingStarted: () => caughtUp.Set());
+		Assert.True(caughtUp.Wait(TestTimeouts.ThrottleWaitFor), "the replay never caught up");
 		return applied;
 	}
 

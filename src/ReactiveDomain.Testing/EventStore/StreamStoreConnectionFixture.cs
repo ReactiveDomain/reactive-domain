@@ -35,7 +35,7 @@ public sealed class StreamStoreConnectionFixture : IDisposable {
 		Connection = new EventStoreConnectionWrapper(ES.EventStoreConnection.Create(settings, tcpEndpoint, Guid.NewGuid().ToString()));
 		Connection.Connect();
 #else
-		Connection = new EventStore.MockStreamStoreConnection("Test Fixture");
+		Connection = EventStore.StreamStoreTestHost.CreateConnection("Test Fixture");
 		Connection.Connect();
 #endif
 	}

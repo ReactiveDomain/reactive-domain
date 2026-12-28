@@ -46,7 +46,7 @@ public sealed class when_using_listener_start_with_future_stream : IClassFixture
 			new PrefixedCamelCaseStreamNameBuilder(),
 			_eventSerializer);
 		listener.EventStream.Subscribe(new AdHocHandler<Event>(Handle));
-		listener.Start(missingStream, validateStream: false);
+		listener.Start(missingStream, blockUntilLive: true, validateStream: false);
 		Assert.True(listener.IsLive);
 		listener.Dispose();
 	}

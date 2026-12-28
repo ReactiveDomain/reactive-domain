@@ -13,7 +13,7 @@ public sealed class when_using_caching_repository {
 
 
 	public when_using_caching_repository() {
-		var mockStore = new MockStreamStoreConnection("testRepo");
+		var mockStore = StreamStoreTestHost.CreateConnection("testRepo");
 		mockStore.Connect();
 		_repo = new StreamStoreRepository(new PrefixedCamelCaseStreamNameBuilder(), mockStore, new JsonMessageSerializer());
 		_cachingRepo = new CachingRepository(_repo);

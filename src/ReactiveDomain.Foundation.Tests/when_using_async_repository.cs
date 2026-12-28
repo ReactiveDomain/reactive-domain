@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Testing;
 using ReactiveDomain.Testing.EventStore;
@@ -10,7 +11,7 @@ namespace ReactiveDomain.Foundation.Tests;
 
 // ReSharper disable once InconsistentNaming
 public sealed class when_using_async_repository : IDisposable {
-	private readonly MockStreamStoreConnection _store = new("asyncRepo");
+	private readonly GrpcConnectionWrapper _store = StreamStoreTestHost.CreateConnection("asyncRepo");
 	private readonly PrefixedCamelCaseStreamNameBuilder _namer = new();
 	private readonly JsonMessageSerializer _serializer = new();
 	private readonly IConfiguredConnection _configured;
@@ -43,7 +44,10 @@ public sealed class when_using_async_repository : IDisposable {
 
 		Assert.Equal(StreamOf(aggregate), checkpoint.StreamName);
 		Assert.Equal(1200, checkpoint.Version);
-		Assert.Equal(_store.ReadStreamBackward(StreamOf(aggregate), StreamPosition.End, 1).Events[0].Position, checkpoint.Position);
+		// At or after the last event: a store may report the write as a whole, which sits past the
+		// batch's last event, and a Position supports comparison only.
+		Assert.True(_store.ReadStreamBackward(StreamOf(aggregate), StreamPosition.End, 1).Events[0].Position!.Value
+			<= checkpoint.Position!.Value);
 		Assert.False(aggregate.HasRecordedEvents);
 		Assert.Equal(1200, aggregate.Version);
 		Assert.Equal(1200, loaded.AppliedEventCount);
@@ -376,7 +380,7 @@ public sealed class when_using_async_repository : IDisposable {
 	private StreamStoreRepositoryAsync Over(HookedStore store) => new(_namer, store, _serializer);
 
 	/// <summary>The store, with a hook in front of its reads and one in front of its appends.</summary>
-	private sealed class HookedStore(MockStreamStoreConnection inner) : IStreamStoreConnectionAsync {
+	private sealed class HookedStore(GrpcConnectionWrapper inner) : IStreamStoreConnectionAsync {
 		public Func<string, Task<StreamEventsSlice>>? OnRead { get; init; }
 		public Func<Task>? BeforeAppend { get; init; }
 
@@ -391,16 +395,17 @@ public sealed class when_using_async_repository : IDisposable {
 			return await inner.AppendToStreamAsync(stream, expectedVersion, events, cancellationToken);
 		}
 
+		/// <summary>What the repository sent, not what the store did: deletes are recorded, never forwarded.</summary>
 		public List<(string Stream, long ExpectedVersion, bool Hard)> Deletes { get; } = [];
 
 		public Task DeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) {
 			Deletes.Add((stream, expectedVersion, false));
-			return inner.DeleteStreamAsync(stream, expectedVersion, cancellationToken);
+			return Task.CompletedTask;
 		}
 
 		public Task HardDeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) {
 			Deletes.Add((stream, expectedVersion, true));
-			return inner.HardDeleteStreamAsync(stream, expectedVersion, cancellationToken);
+			return Task.CompletedTask;
 		}
 		public Task<IDisposable> SubscribeToStreamAsync(string stream, Func<RecordedEvent, CancellationToken, Task> eventAppeared, Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 		public Task<IDisposable> SubscribeToStreamFromAsync(string stream, long? lastCheckpoint, Func<RecordedEvent, CancellationToken, Task> eventAppeared, Action? liveProcessingStarted = null, Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -427,7 +432,7 @@ public sealed class when_using_async_repository : IDisposable {
 
 // ReSharper disable once InconsistentNaming
 public sealed class when_using_async_correlated_repository : IDisposable {
-	private readonly MockStreamStoreConnection _store = new("asyncCorrelatedRepo");
+	private readonly GrpcConnectionWrapper _store = StreamStoreTestHost.CreateConnection("asyncCorrelatedRepo");
 	private readonly JsonMessageSerializer _serializer = new();
 	private readonly PrefixedCamelCaseStreamNameBuilder _namer = new();
 	private readonly ICorrelatedRepositoryAsync _repo;

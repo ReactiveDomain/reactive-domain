@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
@@ -71,17 +72,17 @@ internal class CountsRM : ProjectionReadModelBase, IHandle<ThingCounted> {
 	}
 }
 
-/// <summary>RD's in-memory stream store, a repository over it, and whichever <see cref="IProjectionDb"/> a test passes.</summary>
+/// <summary>RD's in-process stream store, a repository over it, and whichever <see cref="IProjectionDb"/> a test passes.</summary>
 internal sealed class Harness : IDisposable {
 	private readonly List<IDisposable> _owned = [];
 
-	public MockStreamStoreConnection Store { get; }
+	public GrpcConnectionWrapper Store { get; }
 	public IConfiguredConnection Connection { get; }
 	public CorrelatedStreamStoreRepository Repository { get; }
 	public IProjectionDb Db { get; }
 
 	public Harness(IProjectionDb? db = null) {
-		Store = new MockStreamStoreConnection(nameof(Harness));
+		Store = StreamStoreTestHost.CreateConnection(nameof(Harness));
 		Store.Connect();
 		Connection = new ConfiguredConnection(Store, new PrefixedCamelCaseStreamNameBuilder("rm"), new JsonMessageSerializer());
 		Repository = new CorrelatedStreamStoreRepository(Connection.StreamNamer, Store, Connection.Serializer);
