@@ -9,7 +9,11 @@ namespace CourseRegistration.Tests.Persistence;
 /// <summary>Upgrading a database in place, and rebuilding projections with a reset key.</summary>
 [Collection(PostgresCollection.Name)]
 // ReSharper disable once InconsistentNaming
-public sealed class when_evolving_the_schema_in_postgres(PostgresFixture postgres) {
+public sealed class when_evolving_the_schema_in_postgres(PostgresFixture postgres) : IDisposable {
+	private readonly TestDatabases _databases = new(postgres);
+
+	public void Dispose() => _databases.Dispose();
+
 	/// <summary>The tables as the first release shipped them, before the v2 columns.</summary>
 	private const string FirstRelease = """
 		CREATE TABLE projection_checkpoints (
@@ -30,7 +34,7 @@ public sealed class when_evolving_the_schema_in_postgres(PostgresFixture postgre
 
 	[Fact]
 	public void a_first_release_database_upgrades_in_place_and_keeps_its_rows() {
-		var data = postgres.NewEmptyDatabase();
+		var data = _databases.NewEmpty();
 		var section = Guid.NewGuid();
 		var schedule = Guid.NewGuid();
 		using (var connection = data.OpenConnection()) {
@@ -57,7 +61,7 @@ public sealed class when_evolving_the_schema_in_postgres(PostgresFixture postgre
 
 	[Fact]
 	public void a_reset_key_rebuilds_the_projections_once_and_leaves_what_no_replay_could_rebuild() {
-		var data = postgres.NewDatabase();
+		var data = _databases.New();
 		using var h = new Harness(new PostgresProjectionDb(data));
 		var catalog = h.StartCatalog();
 		var timetable = h.StartTimetable();
@@ -90,7 +94,7 @@ public sealed class when_evolving_the_schema_in_postgres(PostgresFixture postgre
 	[Fact]
 	public async Task instances_starting_together_on_an_empty_database_all_create_the_schema() {
 		for (var round = 0; round < 5; round++) {
-			var data = postgres.NewEmptyDatabase();
+			var data = _databases.NewEmpty();
 			await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => RegistrationSchema.Create(data))));
 			Assert.Equal(0, Count(data, "sections"));
 		}
@@ -98,7 +102,7 @@ public sealed class when_evolving_the_schema_in_postgres(PostgresFixture postgre
 
 	[Fact]
 	public void rebuilding_one_projection_leaves_the_others_tables_alone() {
-		var data = postgres.NewDatabase();
+		var data = _databases.New();
 		using var h = new Harness(new PostgresProjectionDb(data));
 		var catalog = h.StartCatalog();
 		var timetable = h.StartTimetable();
