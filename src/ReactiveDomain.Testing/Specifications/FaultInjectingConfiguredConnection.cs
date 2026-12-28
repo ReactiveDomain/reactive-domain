@@ -88,5 +88,15 @@ public sealed class FaultInjectingConfiguredConnection(
 			shouldFail(aggregate)
 				? Task.FromException<StreamCheckpoint>(new InjectedSaveException(aggregate))
 				: inner.SaveAsync(aggregate, cancellationToken);
+
+		public Task UpdateAsync<TAggregate>(TAggregate aggregate, int version = int.MaxValue,
+			CancellationToken cancellationToken = default) where TAggregate : class, IEventSource =>
+			inner.UpdateAsync(aggregate, version, cancellationToken);
+
+		public Task DeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
+			inner.DeleteAsync(aggregate, cancellationToken);
+
+		public Task HardDeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
+			inner.HardDeleteAsync(aggregate, cancellationToken);
 	}
 }

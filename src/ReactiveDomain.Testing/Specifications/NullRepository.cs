@@ -143,4 +143,13 @@ public class NullRepository : ICorrelatedRepository, IRepository, ICorrelatedRep
 	/// <inheritdoc cref="SaveAsync"/>
 	public Task<StreamCheckpoint> SaveAndContinueAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
 		SaveAsync(aggregate, cancellationToken);
+
+	Task IRepositoryAsync.UpdateAsync<TAggregate>(TAggregate aggregate, int version, CancellationToken cancellationToken) =>
+		Task.CompletedTask;
+
+	/// <summary>Deletes nothing.</summary>
+	public Task DeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+	/// <summary>Deletes nothing.</summary>
+	public Task HardDeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default) => Task.CompletedTask;
 }

@@ -51,4 +51,12 @@ public class CorrelatedStreamStoreRepositoryAsync(IRepositoryAsync repository) :
 			throw;
 		}
 	}
+
+	/// <inheritdoc/>
+	public Task DeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
+		repository.DeleteAsync(aggregate, cancellationToken);
+
+	/// <inheritdoc/>
+	public Task HardDeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
+		repository.HardDeleteAsync(aggregate, cancellationToken);
 }
