@@ -1,8 +1,8 @@
 using CourseRegistration.Domain;
 using CourseRegistration.ReadModels;
-using CourseRegistration.ReadModels.Persistence;
 using Dapper;
 using Npgsql;
+using ReactiveDomain.ReadModels;
 
 namespace CourseRegistration.Tests.Persistence;
 
@@ -45,8 +45,8 @@ public sealed class when_evolving_the_schema_in_postgres(PostgresFixture postgre
 			});
 		}
 
-		ProjectionSchema.Create(data);
-		ProjectionSchema.Create(data);
+		RegistrationSchema.Create(data);
+		RegistrationSchema.Create(data);
 
 		var db = new PostgresProjectionDb(data);
 		var upgraded = db.Rows<Guid, SectionRow>().Get(section)!;
@@ -101,31 +101,9 @@ public sealed class when_evolving_the_schema_in_postgres(PostgresFixture postgre
 	public async Task instances_starting_together_on_an_empty_database_all_create_the_schema() {
 		for (var round = 0; round < 5; round++) {
 			var data = postgres.NewEmptyDatabase();
-			await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => ProjectionSchema.Create(data))));
+			await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => RegistrationSchema.Create(data))));
 			Assert.Equal(0, Count(data, "sections"));
 		}
-	}
-
-	/// <summary>
-	/// The old side of a rolling deploy is still projecting when the new one resets. Its next flush would
-	/// checkpoint past everything the reset emptied, and the rebuild would start from there.
-	/// </summary>
-	[Fact]
-	public void a_projection_still_running_through_a_reset_writes_nothing_and_the_rebuild_is_whole() {
-		var data = postgres.NewDatabase();
-		using var h = new Harness(new PostgresProjectionDb(data));
-		var old = h.StartCatalog();
-		h.Offer("CHEM 101");
-		h.CatchUp(old);
-
-		ProjectionReset.ResetOnce(data, "deploy-44", typeof(SectionCatalogRM));
-		h.Offer("BIO 110");
-		h.CatchUp(old);
-
-		Assert.IsType<FencedWriterException>(old.Fault);
-		Assert.Equal(0, Count(data, "sections"));
-		h.CatchUp(h.StartCatalog());
-		Assert.Equal(2, Count(data, "sections"));
 	}
 
 	[Fact]

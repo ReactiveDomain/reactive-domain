@@ -1,4 +1,4 @@
-using CourseRegistration.ReadModels.Persistence;
+using ReactiveDomain.ReadModels;
 
 namespace CourseRegistration.ReadModels;
 

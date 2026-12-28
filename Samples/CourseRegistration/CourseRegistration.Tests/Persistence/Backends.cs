@@ -1,6 +1,6 @@
 using CourseRegistration.ReadModels;
-using CourseRegistration.ReadModels.Persistence;
 using Npgsql;
+using ReactiveDomain.ReadModels;
 using Testcontainers.PostgreSql;
 
 namespace CourseRegistration.Tests.Persistence;
@@ -32,7 +32,7 @@ public sealed class PostgresFixture : IAsyncLifetime {
 	/// <summary>A data source on a new schema with every table created.</summary>
 	public NpgsqlDataSource NewDatabase() {
 		var dataSource = NewEmptyDatabase();
-		ProjectionSchema.Create(dataSource);
+		RegistrationSchema.Create(dataSource);
 		return dataSource;
 	}
 

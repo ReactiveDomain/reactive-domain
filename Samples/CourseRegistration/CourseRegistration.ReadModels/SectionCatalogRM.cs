@@ -1,7 +1,7 @@
 using CourseRegistration.Domain;
-using CourseRegistration.ReadModels.Persistence;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Messaging.Bus;
+using ReactiveDomain.ReadModels;
 
 namespace CourseRegistration.ReadModels;
 
@@ -11,7 +11,7 @@ namespace CourseRegistration.ReadModels;
 /// </summary>
 [OwnedTables(typeof(SectionRow))]
 public sealed class SectionCatalogRM :
-	ProjectionRM,
+	ProjectionReadModelBase,
 	IHandle<SectionOffered>,
 	IHandle<SeatReserved>,
 	IHandle<SeatReleased>,
@@ -22,7 +22,7 @@ public sealed class SectionCatalogRM :
 	private readonly WriteBuffer<Guid, SectionRow> _sections;
 	private readonly Dictionary<Guid, SectionRow> _rows = [];
 
-	/// <summary>Creates the projection; call <see cref="ProjectionRM.StartAsync"/> to run it.</summary>
+	/// <summary>Creates the projection; call <see cref="ProjectionReadModelBase.StartAsync"/> to run it.</summary>
 	public SectionCatalogRM(IConfiguredConnection connection, IProjectionDb db)
 		: base(nameof(SectionCatalogRM), connection, db) {
 		_store = db.Rows<Guid, SectionRow>();

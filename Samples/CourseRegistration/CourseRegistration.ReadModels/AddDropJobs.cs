@@ -1,6 +1,7 @@
 using CourseRegistration.Domain;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
+using ReactiveDomain.ReadModels;
 
 namespace CourseRegistration.ReadModels;
 
