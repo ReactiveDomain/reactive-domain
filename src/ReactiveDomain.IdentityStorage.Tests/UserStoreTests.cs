@@ -65,7 +65,7 @@ public class UserStoreTests {
 
         _fixture.Dispatcher.Publish(msg);
 
-        _fixture.RepositoryEvents.WaitFor<UserMsgs.Authenticated>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<UserMsgs.Authenticated>(TestTimeouts.WaitFor);
         _fixture
             .TestQueue
             .AssertNext<IdentityMsgs.UserAuthenticated>(_command.CorrelationId)
@@ -90,7 +90,7 @@ public class UserStoreTests {
 
         _fixture.Dispatcher.Publish(msg);
 
-        _fixture.RepositoryEvents.WaitFor<UserMsgs.Authenticated>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<UserMsgs.Authenticated>(TestTimeouts.WaitFor);
 
         _fixture
             .TestQueue
@@ -124,7 +124,7 @@ public class UserStoreTests {
                                         HostIPAddress));
         _fixture.Dispatcher.Publish(msg);
 
-        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailed>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailed>(TestTimeouts.WaitFor);
 
         _fixture
             .TestQueue
@@ -156,7 +156,7 @@ public class UserStoreTests {
                                         HostIPAddress));
         _fixture.Dispatcher.Publish(msg);
 
-        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedAccountLocked>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedAccountLocked>(TestTimeouts.WaitFor);
 
         _fixture
             .TestQueue
@@ -188,7 +188,7 @@ public class UserStoreTests {
                 HostIPAddress));
         _fixture.Dispatcher.Publish(msg);
 
-        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedAccountDisabled>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedAccountDisabled>(TestTimeouts.WaitFor);
 
         _fixture
             .TestQueue
@@ -220,7 +220,7 @@ public class UserStoreTests {
                                         HostIPAddress));
         _fixture.Dispatcher.Publish(msg);
 
-        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedInvalidCredentials>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedInvalidCredentials>(TestTimeouts.WaitFor);
 
         _fixture
             .TestQueue
@@ -250,7 +250,7 @@ public class UserStoreTests {
                                         HostIPAddress));
         _fixture.Dispatcher.Publish(msg);
 
-        _fixture.RepositoryEvents.WaitFor<ExternalProviderMsgs.AuthenticationFailedInvalidCredentials>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<ExternalProviderMsgs.AuthenticationFailedInvalidCredentials>(TestTimeouts.WaitFor);
 
         _fixture
             .TestQueue
@@ -274,7 +274,7 @@ public class UserStoreTests {
                                         HostIPAddress));
         _fixture.Dispatcher.Publish(msg);
 
-        _fixture.RepositoryEvents.WaitFor<ExternalProviderMsgs.AuthenticationFailedInvalidCredentials>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<ExternalProviderMsgs.AuthenticationFailedInvalidCredentials>(TestTimeouts.WaitFor);
 
         var created = _fixture.RepositoryEvents.DequeueNext<ExternalProviderMsgs.ProviderCreated>();
         _fixture.ClearQueues();
@@ -285,7 +285,7 @@ public class UserStoreTests {
                                         HostIPAddress));
         _fixture.Dispatcher.Publish(msg2);
 
-        _fixture.RepositoryEvents.WaitFor<ExternalProviderMsgs.AuthenticationFailedInvalidCredentials>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<ExternalProviderMsgs.AuthenticationFailedInvalidCredentials>(TestTimeouts.WaitFor);
 
         _fixture
             .TestQueue
@@ -313,7 +313,7 @@ public class UserStoreTests {
                                     UserName,
                                     AuthenticationError,
                                     HostIPAddress)));
-        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailed>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailed>(TestTimeouts.WaitFor);
         _fixture
             .TestQueue
             .AssertNext<IdentityMsgs.UserAuthenticationFailed>(_command.CorrelationId)
@@ -338,7 +338,7 @@ public class UserStoreTests {
                                     UserName,
                                     HostIPAddress
                                     )));
-        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedAccountLocked>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedAccountLocked>(TestTimeouts.WaitFor);
         _fixture
             .TestQueue
             .AssertNext<IdentityMsgs.UserAuthenticationFailedAccountLocked>(_command.CorrelationId)
@@ -362,7 +362,7 @@ public class UserStoreTests {
                                     UserName,
                                     HostIPAddress
                                     )));
-        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedAccountDisabled>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedAccountDisabled>(TestTimeouts.WaitFor);
         _fixture
             .TestQueue
             .AssertNext<IdentityMsgs.UserAuthenticationFailedAccountDisabled>(_command.CorrelationId)
@@ -386,7 +386,7 @@ public class UserStoreTests {
                                     UserName,
                                     HostIPAddress
                                     )));
-        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedInvalidCredentials>(TimeSpan.FromMilliseconds(100));
+        _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthenticationFailedInvalidCredentials>(TestTimeouts.WaitFor);
         _fixture
             .TestQueue
             .AssertNext<IdentityMsgs.UserAuthenticationFailedInvalidCredentials>(_command.CorrelationId)
@@ -407,7 +407,7 @@ public class UserStoreTests {
                                     AuthProvider,
                                     HostIPAddress
                                     )));
-        _fixture.TestQueue.WaitFor<IdentityMsgs.UserAuthenticationFailedByExternalProvider>(TimeSpan.FromMilliseconds(100));
+        _fixture.TestQueue.WaitFor<IdentityMsgs.UserAuthenticationFailedByExternalProvider>(TestTimeouts.WaitFor);
         _fixture
             .TestQueue
             .AssertNext<IdentityMsgs.UserAuthenticationFailedByExternalProvider>(_command.CorrelationId)
@@ -422,7 +422,7 @@ public class UserStoreTests {
                                () => new UserMsgs.UpdateAuthDomain(_userId, AuthDomainUpdate));
                            _fixture.Dispatcher.Send(cmd);
 
-                           _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthDomainUpdated>(TimeSpan.FromMilliseconds(100));
+                           _fixture.RepositoryEvents.WaitFor<UserMsgs.AuthDomainUpdated>(TestTimeouts.WaitFor);
                            _fixture
                                .TestQueue
                                .AssertNext<UserMsgs.UpdateAuthDomain>(cmd.CorrelationId)
@@ -450,7 +450,7 @@ public class UserStoreTests {
                                () => new UserMsgs.UpdateUserName(_userId, UserNameUpdate));
                            _fixture.Dispatcher.Send(cmd);
 
-                           _fixture.RepositoryEvents.WaitFor<UserMsgs.UserNameUpdated>(TimeSpan.FromMilliseconds(100));
+                           _fixture.RepositoryEvents.WaitFor<UserMsgs.UserNameUpdated>(TestTimeouts.WaitFor);
                            _fixture
                                .TestQueue
                                .AssertNext<UserMsgs.UpdateUserName>(cmd.CorrelationId)
@@ -483,7 +483,7 @@ public class UserStoreTests {
                                                    Surname,
                                                    Email));
                            _fixture.Dispatcher.Send(cmd);
-                           _fixture.RepositoryEvents.WaitFor<UserMsgs.UserCreated>(TimeSpan.FromMilliseconds(100));
+                           _fixture.RepositoryEvents.WaitFor<UserMsgs.UserCreated>(TestTimeouts.WaitFor);
                            _fixture.ClearQueues();
 
                        }

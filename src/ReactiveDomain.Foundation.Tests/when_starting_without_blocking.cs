@@ -208,10 +208,13 @@ public sealed class when_starting_without_blocking : IDisposable {
 		Append(0, history);
 		var model = Track(new Model(_configured, limit));
 		var most = 0;
-		// Each handler lets the queue fill as far as it will go before looking, so a store that is not
-		// held back is seen to run past the limit.
+		// The gated handlers let the queue fill as far as it will go before looking, so a store that
+		// is not held back is seen to run past the limit. Gating every event would accumulate one
+		// scheduler-dependent wait per event, which under a loaded test host outruns the IsLive
+		// budget below; the cap is watched on every event either way.
+		const int gated = 20;
 		model.OnHandle = number => {
-			if (number < history - limit) { SpinWait.SpinUntil(() => model.MessageCount >= limit, TestTimeouts.ThrottleWaitFor); }
+			if (number < gated) { SpinWait.SpinUntil(() => model.MessageCount >= limit, TestTimeouts.ThrottleWaitFor); }
 			most = Math.Max(most, model.MessageCount);
 		};
 

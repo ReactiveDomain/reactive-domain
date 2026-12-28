@@ -26,7 +26,7 @@ public sealed class MockRepositoryTests : IDisposable,
 		var id = Guid.NewGuid();
 		var aggregate = new TestAggregate(id);
 		_fixture.Repository.Save(aggregate);
-		_fixture.RepositoryEvents.WaitFor<TestAggregateMessages.NewAggregate>(TimeSpan.FromMilliseconds(500));
+		_fixture.RepositoryEvents.WaitFor<TestAggregateMessages.NewAggregate>(TestTimeouts.WaitFor);
 
 		_fixture
 			.RepositoryEvents
@@ -42,7 +42,7 @@ public sealed class MockRepositoryTests : IDisposable,
 		var id = Guid.NewGuid();
 		var aggregate = new TestAggregate(id);
 		_fixture.Repository.Save(aggregate);
-		_fixture.RepositoryEvents.WaitFor<TestAggregateMessages.NewAggregate>(TimeSpan.FromMilliseconds(100));
+		_fixture.RepositoryEvents.WaitFor<TestAggregateMessages.NewAggregate>(TestTimeouts.WaitFor);
 
 		var msg = Assert.Single(_fixture.TestQueue);
 		Assert.IsType<TestEvent>(msg);

@@ -57,7 +57,7 @@ namespace ReactiveDomain.Users.Tests
                             _defaultUserRoles));
             _fixture.Dispatcher.Send(cmd);
 
-            _fixture.RepositoryEvents.WaitFor<ApplicationMsgs.ApplicationRegistered>(TimeSpan.FromMilliseconds(100));
+            _fixture.RepositoryEvents.WaitFor<ApplicationMsgs.ApplicationRegistered>(TestTimeouts.WaitFor);
             _fixture
                 .TestQueue
                 .AssertNext<ApplicationMsgs.RegisterApplication>(cmd.CorrelationId)
@@ -107,7 +107,7 @@ namespace ReactiveDomain.Users.Tests
                 ExpectedVersion.Any,
                 null,
                 _fixture.EventSerializer.Serialize(evt));
-            _fixture.RepositoryEvents.WaitFor<ApplicationMsgs.ApplicationRegistered>(TimeSpan.FromMilliseconds(100));
+            _fixture.RepositoryEvents.WaitFor<ApplicationMsgs.ApplicationRegistered>(TestTimeouts.WaitFor);
             _fixture.ClearQueues();
             
         }

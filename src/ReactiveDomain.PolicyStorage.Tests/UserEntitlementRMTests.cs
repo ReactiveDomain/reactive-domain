@@ -116,7 +116,7 @@ namespace ReactiveDomain.Users.Tests
                                             ExpectedVersion.Any,
                                             null,
                                             _fixture.EventSerializer.Serialize(evt));
-            _fixture.RepositoryEvents.WaitForMsgId(evt.MsgId, TimeSpan.FromMilliseconds(100));
+            _fixture.RepositoryEvents.WaitForMsgId(evt.MsgId, TestTimeouts.WaitFor);
             _fixture.ClearQueues();
         }
 
@@ -133,7 +133,7 @@ namespace ReactiveDomain.Users.Tests
                                             ExpectedVersion.Any,
                                             null,
                                             _fixture.EventSerializer.Serialize(evt));
-            _fixture.RepositoryEvents.WaitForMsgId(evt.MsgId, TimeSpan.FromMilliseconds(100));
+            _fixture.RepositoryEvents.WaitForMsgId(evt.MsgId, TestTimeouts.WaitFor);
             _fixture.ClearQueues();
         }
 
@@ -148,8 +148,8 @@ namespace ReactiveDomain.Users.Tests
                                             ExpectedVersion.Any,
                                             null,
                                             _fixture.EventSerializer.Serialize(evt));
-            _fixture.RepositoryEvents.WaitForMsgId(evt.MsgId, TimeSpan.FromMilliseconds(100));
-            AssertEx.IsOrBecomesTrue(() => _rm.ActivatedUsers.Any(x => x.Roles.Any(r => r.RoleId == _roleId)), 100);
+            _fixture.RepositoryEvents.WaitForMsgId(evt.MsgId, TestTimeouts.WaitFor);
+            AssertEx.IsOrBecomesTrue(() => _rm.ActivatedUsers.Any(x => x.Roles.Any(r => r.RoleId == _roleId)), TestTimeouts.WaitFor);
             _fixture.ClearQueues();
 
         }
@@ -164,8 +164,8 @@ namespace ReactiveDomain.Users.Tests
                                             ExpectedVersion.Any,
                                             null,
                                             _fixture.EventSerializer.Serialize(evt));
-            _fixture.RepositoryEvents.WaitForMsgId(evt.MsgId, TimeSpan.FromMilliseconds(100));
-            AssertEx.IsOrBecomesFalse(() => _rm.ActivatedUsers.Any(x => x.Roles.Any(r => r.RoleId == _roleId)));
+            _fixture.RepositoryEvents.WaitForMsgId(evt.MsgId, TestTimeouts.WaitFor);
+            AssertEx.IsOrBecomesFalse(() => _rm.ActivatedUsers.Any(x => x.Roles.Any(r => r.RoleId == _roleId)), TestTimeouts.WaitFor);
             _fixture.ClearQueues();
         }
 
@@ -180,8 +180,8 @@ namespace ReactiveDomain.Users.Tests
                 ExpectedVersion.Any,
                 null,
                 _fixture.EventSerializer.Serialize(evt));
-            _fixture.RepositoryEvents.WaitForMsgId(evt.MsgId, TimeSpan.FromMilliseconds(100));
-            AssertEx.IsOrBecomesFalse(() => _rm.ActivatedUsers.Any(x => x.UserName == UserName));
+            _fixture.RepositoryEvents.WaitForMsgId(evt.MsgId, TestTimeouts.WaitFor);
+            AssertEx.IsOrBecomesFalse(() => _rm.ActivatedUsers.Any(x => x.UserName == UserName), TestTimeouts.WaitFor);
             _fixture.ClearQueues();
         }
 

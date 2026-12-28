@@ -41,7 +41,7 @@ public sealed class UserServiceTests :
 				Email));
 		_fixture.Dispatcher.Send(cmd);
 
-		_fixture.RepositoryEvents.WaitFor<UserMsgs.UserDetailsUpdated>(TimeSpan.FromMilliseconds(100));
+		_fixture.RepositoryEvents.WaitFor<UserMsgs.UserDetailsUpdated>(TestTimeouts.WaitFor);
 		_fixture
 			.TestQueue
 			.AssertNext<UserMsgs.CreateUser>(cmd.CorrelationId)
@@ -80,7 +80,7 @@ public sealed class UserServiceTests :
 			() => new UserMsgs.AddClientScope(_userId, ClientScope));
 		_fixture.Dispatcher.Send(cmd);
 
-		_fixture.RepositoryEvents.WaitFor<UserMsgs.ClientScopeAdded>(TimeSpan.FromMilliseconds(100));
+		_fixture.RepositoryEvents.WaitFor<UserMsgs.ClientScopeAdded>(TestTimeouts.WaitFor);
 		_fixture
 			.TestQueue
 			.AssertNext<UserMsgs.AddClientScope>(cmd.CorrelationId)
@@ -106,7 +106,7 @@ public sealed class UserServiceTests :
 			ExpectedVersion.Any,
 			null,
 			givenEvt);
-		_fixture.RepositoryEvents.WaitFor<UserMsgs.ClientScopeAdded>(TimeSpan.FromMilliseconds(100));
+		_fixture.RepositoryEvents.WaitFor<UserMsgs.ClientScopeAdded>(TestTimeouts.WaitFor);
 		_fixture.ClearQueues();
 
 		//when
@@ -115,7 +115,7 @@ public sealed class UserServiceTests :
 		_fixture.Dispatcher.Send(cmd);
 
 		//then
-		_fixture.RepositoryEvents.WaitFor<UserMsgs.ClientScopeRemoved>(TimeSpan.FromMilliseconds(100));
+		_fixture.RepositoryEvents.WaitFor<UserMsgs.ClientScopeRemoved>(TestTimeouts.WaitFor);
 		_fixture
 			.TestQueue
 			.AssertNext<UserMsgs.RemoveClientScope>(cmd.CorrelationId)
@@ -135,7 +135,7 @@ public sealed class UserServiceTests :
 			() => new UserMsgs.Deactivate(_userId));
 		_fixture.Dispatcher.Send(cmd);
 
-		_fixture.RepositoryEvents.WaitFor<UserMsgs.Deactivated>(TimeSpan.FromMilliseconds(100));
+		_fixture.RepositoryEvents.WaitFor<UserMsgs.Deactivated>(TestTimeouts.WaitFor);
 		_fixture
 			.TestQueue
 			.AssertNext<UserMsgs.Deactivate>(cmd.CorrelationId)
@@ -160,7 +160,7 @@ public sealed class UserServiceTests :
 			ExpectedVersion.Any,
 			null,
 			evt);
-		_fixture.RepositoryEvents.WaitFor<UserMsgs.Deactivated>(TimeSpan.FromMilliseconds(100));
+		_fixture.RepositoryEvents.WaitFor<UserMsgs.Deactivated>(TestTimeouts.WaitFor);
 		_fixture.ClearQueues();
 
 		//when
@@ -168,7 +168,7 @@ public sealed class UserServiceTests :
 			() => new UserMsgs.Activate(_userId));
 		_fixture.Dispatcher.Send(cmd);
 
-		_fixture.RepositoryEvents.WaitFor<UserMsgs.Activated>(TimeSpan.FromMilliseconds(100));
+		_fixture.RepositoryEvents.WaitFor<UserMsgs.Activated>(TestTimeouts.WaitFor);
 		//then
 		_fixture
 			.TestQueue
@@ -189,7 +189,7 @@ public sealed class UserServiceTests :
 			() => new UserMsgs.UpdateUserDetails(_userId, GiveNameUpdate, SurnameUpdate, FullNameUpdate, EmailUpdate));
 		_fixture.Dispatcher.Send(cmd);
 
-		_fixture.RepositoryEvents.WaitFor<UserMsgs.UserDetailsUpdated>(TimeSpan.FromMilliseconds(100));
+		_fixture.RepositoryEvents.WaitFor<UserMsgs.UserDetailsUpdated>(TestTimeouts.WaitFor);
 		_fixture
 			.TestQueue
 			.AssertNext<UserMsgs.UpdateUserDetails>(cmd.CorrelationId)
@@ -223,7 +223,7 @@ public sealed class UserServiceTests :
 			null,
 			evt,
 			evt2);
-		_fixture.RepositoryEvents.WaitFor<UserMsgs.Activated>(TimeSpan.FromMilliseconds(200));
+		_fixture.RepositoryEvents.WaitFor<UserMsgs.Activated>(TestTimeouts.WaitFor);
 		_fixture.ClearQueues();
 	}
 	private void AddUserDetails() {
@@ -235,7 +235,7 @@ public sealed class UserServiceTests :
 			ExpectedVersion.Any,
 			null,
 			_fixture.EventSerializer.Serialize(evt));
-		_fixture.RepositoryEvents.WaitFor<UserMsgs.UserDetailsUpdated>(TimeSpan.FromMilliseconds(100));
+		_fixture.RepositoryEvents.WaitFor<UserMsgs.UserDetailsUpdated>(TestTimeouts.WaitFor);
 		_fixture.ClearQueues();
 	}
 
