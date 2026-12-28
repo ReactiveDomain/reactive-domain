@@ -9,6 +9,7 @@ public interface ICorrelatedRepository {
 	bool TryGetById<TAggregate>(Guid id, [NotNullWhen(true)] out TAggregate? aggregate, ICorrelatedMessage source) where TAggregate : AggregateRoot, IEventSource;
 
 	/// <summary>Loads the aggregate at <paramref name="version"/>; false means not found or deleted, as on the other overload.</summary>
+	/// <exception cref="AggregateVersionException">The stream does not reach <paramref name="version"/>.</exception>
 	bool TryGetById<TAggregate>(Guid id, int version, [NotNullWhen(true)] out TAggregate? aggregate, ICorrelatedMessage source) where TAggregate : AggregateRoot, IEventSource;
 	TAggregate GetById<TAggregate>(Guid id, ICorrelatedMessage source) where TAggregate : AggregateRoot, IEventSource;
 	TAggregate GetById<TAggregate>(Guid id, int version, ICorrelatedMessage source) where TAggregate : AggregateRoot, IEventSource;
