@@ -177,6 +177,7 @@ public class StreamReader : IStreamReaderAsync {
 	/// <param name="count">The count of items to read</param>
 	/// <param name="readBackwards">Read the stream backwards</param>
 	/// <returns>Returns true if any events were read from the stream</returns>
+	/// <exception cref="StreamDeletedException">The stream was hard-deleted after the read had begun.</exception>
 	public virtual bool Read(
 		string streamName,
 		Func<bool> completionCheck,
@@ -202,6 +203,7 @@ public class StreamReader : IStreamReaderAsync {
 			sliceStart = checkpoint.Value + (readBackwards ? -1 : 1);
 		long remaining = count ?? long.MaxValue;
 		StreamEventsSlice? currentSlice;
+		var started = false;
 
 		do {
 			var page = remaining < ReadPageSize ? remaining : ReadPageSize;
@@ -210,6 +212,13 @@ public class StreamReader : IStreamReaderAsync {
 				? _streamStoreConnection.ReadStreamForward(streamName, sliceStart, page)
 				: _streamStoreConnection.ReadStreamBackward(streamName, sliceStart, page);
 
+			// Its empty page says end of stream, which would pass a history cut short for a whole one.
+			if (currentSlice is StreamDeletedSlice) {
+				if (!started)
+					return false;
+				throw new StreamDeletedException(new StreamName(streamName));
+			}
+			started = true;
 			if (currentSlice?.Events.Length > 0) { FirstEventRead = true; }
 			if (currentSlice is not null) {
 				remaining -= currentSlice.Events.Length;
