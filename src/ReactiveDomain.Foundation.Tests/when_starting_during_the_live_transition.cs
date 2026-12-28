@@ -77,6 +77,51 @@ public sealed class when_starting_during_the_live_transition : IClassFixture<Str
 		await gate.WaitAsync(TestTimeouts.ThrottleWaitFor);
 	}
 
+	[Fact]
+	public async Task a_leftover_start_failing_in_the_window_does_not_fault_the_claimed_task() {
+		var leftover = NewStream();
+		var failing = NewStream();
+		var restarted = NewStream();
+		AppendEvents(restarted, 1, 1);
+		using var leftoverReading = new ManualResetEventSlim(false);
+		using var leftoverGate = new ManualResetEventSlim(false);
+		using var restartedGate = new ManualResetEventSlim(false);
+		using var enteredWindow = new ManualResetEventSlim(false);
+		using var exitWindow = new ManualResetEventSlim(false);
+		var connection = new HookedConnection(_configured, beforeRead: s => {
+			if (s == leftover) {
+				leftoverReading.Set();
+				leftoverGate.Wait(TestTimeouts.ThrottleWaitFor);
+				throw new InvalidOperationException("leftover");
+			}
+			if (s == failing) { throw new InvalidOperationException("failing"); }
+			if (s == restarted) { restartedGate.Wait(TestTimeouts.ThrottleWaitFor); }
+		});
+		var rm = Track(new WindowTestReadModel(connection));
+
+		// The blocking overload, so awaiting its task proves the failure has been through the model.
+		var leftoverStart = Task.Run(() => rm.Start(leftover));
+		Assert.True(leftoverReading.Wait(TestTimeouts.ThrottleWaitFor));
+		Assert.Throws<InvalidOperationException>(() => rm.Start(failing)); // abandons leftover too
+
+		rm.StartAsync(restarted);
+		var live = rm.IsLive;
+		var gate = rm.OnceLive(() => {
+			enteredWindow.Set();
+			exitWindow.Wait(TestTimeouts.ThrottleWaitFor);
+		});
+		restartedGate.Set();
+		Assert.True(enteredWindow.Wait(TestTimeouts.ThrottleWaitFor));
+
+		leftoverGate.Set();
+		await Assert.ThrowsAsync<InvalidOperationException>(
+			() => leftoverStart.WaitAsync(TestTimeouts.ThrottleWaitFor));
+		exitWindow.Set();
+
+		await live.WaitAsync(TestTimeouts.ThrottleWaitFor);
+		await gate.WaitAsync(TestTimeouts.ThrottleWaitFor);
+	}
+
 	public void Dispose() {
 		_disposables.ForEach(d => d.Dispose());
 	}
