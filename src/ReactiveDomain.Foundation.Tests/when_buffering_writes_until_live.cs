@@ -208,6 +208,28 @@ public sealed class when_buffering_writes_until_live : IClassFixture<StreamStore
 	}
 
 	[Fact]
+	public async Task a_once_live_callback_faults_when_the_flush_ahead_of_it_throws() {
+		var stream = NewStream();
+		var rm = Track(new BufferedTestReadModel(_configured) { FailEveryFlush = true });
+		rm.StartAsync(stream);
+		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		Append(stream, new RowChanged(1, "row 1"));
+		// The first attempt and the three retries, so the callback's own flush is the only one left.
+		AssertEx.IsOrBecomesTrue(() => rm.FlushAttempts == 4, TestTimeouts.ThrottleWaitFor);
+
+		var ran = false;
+		var once = rm.OnceLive(() => ran = true);
+		await Assert.ThrowsAsync<IOException>(() => once.WaitAsync(TestTimeouts.ThrottleWaitFor));
+		Assert.False(ran);
+		Assert.True(rm.BufferStillPending);
+
+		rm.FailEveryFlush = false;
+		await rm.OnceLive(() => { }).WaitAsync(TestTimeouts.ThrottleWaitFor);
+		Assert.Equal([1], Assert.Single(rm.Flushes).Rows.Keys);
+	}
+
+	[Fact]
 	public async Task once_live_a_write_that_throws_is_retried_without_another_event() {
 		var stream = NewStream();
 		var rm = Track(new BufferedTestReadModel(_configured));

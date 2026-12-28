@@ -300,7 +300,7 @@ public abstract class ReadModelBase :
 	/// </summary>
 	internal virtual void AfterDispatch() { }
 
-	/// <summary>Runs on the queue thread, under <see cref="ReaderLock"/>, ahead of each <see cref="OnceLive"/> callback. Must not throw.</summary>
+	/// <summary>Runs on the queue thread, under <see cref="ReaderLock"/>, ahead of each <see cref="OnceLive"/> callback. A throw faults the callback's task and the callback does not run.</summary>
 	internal virtual void BeforeLiveCallback() { }
 
 	/// <summary>
@@ -801,7 +801,12 @@ public abstract class ReadModelBase :
 				return; // already abandoned
 		}
 		lock (ReaderLock) {
-			BeforeLiveCallback();
+			try {
+				BeforeLiveCallback();
+			} catch (Exception ex) {
+				Abandon(callback, ex);
+				return;
+			}
 			callback.Run();
 		}
 	}
@@ -841,7 +846,9 @@ public abstract class ReadModelBase :
 	/// completion before the next starts.</para>
 	/// <para>On a <see cref="BufferedReadModelBase"/> everything handled ahead of the callback has been
 	/// through <see cref="BufferedReadModelBase.Flush"/> first, so its completion is a fence: what was
-	/// delivered before the registration is written, unless that flush threw.</para>
+	/// delivered before the registration is written. If that flush throws, the task faults with the
+	/// exception and the callback does not run; the write is retried on the model's own budget, and a
+	/// new registration fences again.</para>
 	/// </remarks>
 	public Task OnceLive(Action callback) {
 		Ensure.NotNull(callback, nameof(callback));
