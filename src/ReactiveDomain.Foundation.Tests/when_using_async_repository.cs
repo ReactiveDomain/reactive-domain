@@ -241,6 +241,138 @@ public sealed class when_using_async_repository : IDisposable {
 		Assert.NotNull(wrapper.GetAsyncCorrelatedRepository());
 	}
 
+	/// <summary>An aggregate holding <paramref name="loaded"/> events whose stream has <paramref name="saved"/>.</summary>
+	private TestWoftamAggregate Behind(int loaded, int saved) {
+		var ahead = NewAggregate(saved - 1); // the constructor raises one
+		_syncRepo.Save(ahead);
+		return _syncRepo.GetById<TestWoftamAggregate>(ahead.Id, loaded);
+	}
+
+	[Theory]
+	[InlineData(1, 1)]
+	[InlineData(3, 3)]
+	[InlineData(3, 10)]
+	[InlineData(3, 1300)] // more than two pages
+	[InlineData(500, 1000)] // ends on a page boundary
+	public async Task update_brings_the_instance_up_to_date(int loaded, int saved) {
+		var aggregate = Behind(loaded, saved);
+
+		await _repo.UpdateAsync(aggregate);
+
+		Assert.Equal(saved - 1, aggregate.Version);
+		Assert.Equal(saved - 1, aggregate.AppliedEventCount);
+		aggregate.ProduceEvents(1);
+		await _repo.SaveAsync(aggregate);
+	}
+
+	[Theory]
+	[InlineData(-1)]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(2)] // the last event held is number 2
+	[InlineData(4)]
+	[InlineData(503)]
+	[InlineData(600)]
+	[InlineData(601)]
+	public async Task update_to_a_version_does_what_the_blocking_one_does(int version) {
+		var expected = Behind(3, 600);
+		var actual = _syncRepo.GetById<TestWoftamAggregate>(expected.Id, 3);
+
+		var expectedError = Record.Exception(() => _syncRepo.Update(ref expected, version));
+		var actualError = await Record.ExceptionAsync(() => _repo.UpdateAsync(actual, version));
+
+		Assert.Equal(expectedError?.GetType(), actualError?.GetType());
+		Assert.Equal(expected.Version, actual.Version);
+	}
+
+	[Fact]
+	public async Task updating_to_the_version_already_held_reads_nothing() {
+		var aggregate = Behind(3, 10);
+		var repo = Over(new HookedStore(_store) { OnRead = _ => throw new InvalidOperationException("read") });
+
+		await repo.UpdateAsync(aggregate, 3);
+
+		Assert.Equal(2, aggregate.Version);
+	}
+
+	[Fact]
+	public async Task update_says_when_there_is_nothing_to_update_from() {
+		await Assert.ThrowsAsync<AggregateNotFoundException>(() => _repo.UpdateAsync(new TestWoftamAggregate(Guid.NewGuid())));
+
+		var deleted = Behind(2, 5);
+		var repo = Over(new HookedStore(_store) {
+			OnRead = stream => Task.FromResult<StreamEventsSlice>(new StreamDeletedSlice(stream))
+		});
+		await Assert.ThrowsAsync<AggregateDeletedException>(() => repo.UpdateAsync(deleted));
+
+		await Assert.ThrowsAsync<ArgumentNullException>(() => _repo.UpdateAsync<TestWoftamAggregate>(null!));
+	}
+
+	[Fact]
+	public async Task an_update_cancelled_part_way_can_be_repeated() {
+		var aggregate = Behind(1, 1300);
+		using var cancel = new CancellationTokenSource();
+		var reads = 0;
+		var repo = Over(new HookedStore(_store) {
+			OnRead = stream => {
+				if (++reads == 2) { cancel.Cancel(); }
+				return null!;
+			}
+		});
+		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repo.UpdateAsync(aggregate, cancellationToken: cancel.Token));
+		Assert.Equal(500, aggregate.Version); // one page past the event it had
+
+		await _repo.UpdateAsync(aggregate);
+
+		Assert.Equal(1299, aggregate.Version);
+	}
+
+	[Theory]
+	[InlineData(false, false)]
+	[InlineData(false, true)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public async Task a_deleted_aggregate_cannot_be_loaded(bool hard, bool correlated) {
+		var aggregate = NewAggregate(2);
+		await _repo.SaveAsync(aggregate);
+		var correlatedRepo = _configured.GetAsyncCorrelatedRepository();
+
+		await ((hard, correlated) switch {
+			(false, false) => _repo.DeleteAsync(aggregate),
+			(false, true) => correlatedRepo.DeleteAsync(aggregate),
+			(true, false) => _repo.HardDeleteAsync(aggregate),
+			(true, true) => correlatedRepo.HardDeleteAsync(aggregate)
+		});
+
+		Assert.Null(await _repo.TryGetByIdAsync<TestWoftamAggregate>(aggregate.Id));
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task a_delete_names_the_version_the_aggregate_was_loaded_at(bool hard) {
+		var aggregate = Behind(2, 5);
+		aggregate.ProduceEvents(3); // never saved, so no part of the version
+		var store = new HookedStore(_store);
+
+		await (hard ? Over(store).HardDeleteAsync(aggregate) : Over(store).DeleteAsync(aggregate));
+
+		Assert.Equal((StreamOf(aggregate), 1L, hard), Assert.Single(store.Deletes));
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task a_delete_cancelled_before_it_starts_deletes_nothing(bool hard) {
+		var aggregate = Behind(5, 5);
+		var cancelled = new CancellationToken(canceled: true);
+
+		await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+			hard ? _repo.HardDeleteAsync(aggregate, cancelled) : _repo.DeleteAsync(aggregate, cancelled));
+
+		Assert.NotNull(await _repo.TryGetByIdAsync<TestWoftamAggregate>(aggregate.Id));
+	}
+
 	private StreamStoreRepositoryAsync Over(HookedStore store) => new(_namer, store, _serializer);
 
 	/// <summary>The store, with a hook in front of its reads and one in front of its appends.</summary>
@@ -259,11 +391,17 @@ public sealed class when_using_async_repository : IDisposable {
 			return await inner.AppendToStreamAsync(stream, expectedVersion, events, cancellationToken);
 		}
 
-		public Task DeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
-			inner.DeleteStreamAsync(stream, expectedVersion, cancellationToken);
+		public List<(string Stream, long ExpectedVersion, bool Hard)> Deletes { get; } = [];
 
-		public Task HardDeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
-			inner.HardDeleteStreamAsync(stream, expectedVersion, cancellationToken);
+		public Task DeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) {
+			Deletes.Add((stream, expectedVersion, false));
+			return inner.DeleteStreamAsync(stream, expectedVersion, cancellationToken);
+		}
+
+		public Task HardDeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) {
+			Deletes.Add((stream, expectedVersion, true));
+			return inner.HardDeleteStreamAsync(stream, expectedVersion, cancellationToken);
+		}
 		public Task<IDisposable> SubscribeToStreamAsync(string stream, Func<RecordedEvent, CancellationToken, Task> eventAppeared, Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 		public Task<IDisposable> SubscribeToStreamFromAsync(string stream, long? lastCheckpoint, Func<RecordedEvent, CancellationToken, Task> eventAppeared, Action? liveProcessingStarted = null, Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 		public Task<IDisposable> SubscribeToAllAsync(Func<RecordedEvent, CancellationToken, Task> eventAppeared, Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, bool resolveLinkTos = true, CancellationToken cancellationToken = default) => throw new NotSupportedException();

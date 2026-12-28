@@ -1,13 +1,13 @@
 // ReSharper disable once CheckNamespace
 namespace ReactiveDomain.Foundation;
 
-/// <summary>Loads and saves aggregates over an <see cref="IStreamStoreConnectionAsync"/>.</summary>
+/// <summary>Loads, saves and deletes aggregates over an <see cref="IStreamStoreConnectionAsync"/>.</summary>
 /// <remarks>
 /// It cannot be built over a connection that would block; use <see cref="StreamStoreRepository"/> over one
 /// of those. Both write the same streams and the same event metadata.
 /// </remarks>
 /// <param name="streamNameBuilder">Names each aggregate's stream.</param>
-/// <param name="connection">Reads and appends to the streams.</param>
+/// <param name="connection">Reads, appends to and deletes the streams.</param>
 /// <param name="eventSerializer">Serializes and deserializes the events.</param>
 /// <param name="getPolicyUserId">Supplies the user id stamped on each saved event.</param>
 public class StreamStoreRepositoryAsync(
@@ -80,4 +80,53 @@ public class StreamStoreRepositoryAsync(
 		UnfinishedSave.Complete(aggregate);
 		return new StreamCheckpoint(streamName, result.NextExpectedVersion, result.LogPosition);
 	}
+
+	/// <inheritdoc/>
+	public async Task UpdateAsync<TAggregate>(TAggregate aggregate, int version = int.MaxValue,
+		CancellationToken cancellationToken = default) where TAggregate : class, IEventSource {
+		ArgumentNullException.ThrowIfNull(aggregate);
+		if (aggregate.Id == Guid.Empty)
+			throw new ArgumentNullException(nameof(aggregate));
+		if (version == aggregate.ExpectedVersion)
+			return;
+		if (version <= 0)
+			throw new InvalidOperationException("Cannot get version <= 0");
+		if (version < aggregate.ExpectedVersion)
+			throw new InvalidOperationException("Aggregate is ahead of version");
+
+		var streamName = streamNameBuilder.GenerateForAggregate(aggregate.GetType(), aggregate.Id);
+		var sliceStart = aggregate.ExpectedVersion + 1;
+		// A version is a count, so one more than the last event's number: nothing is left to read.
+		if (version == sliceStart)
+			return;
+		StreamEventsSlice currentSlice;
+		do {
+			var sliceCount = Math.Min(StreamStoreRepository.ReadPageSize, version - sliceStart);
+			currentSlice = await connection.ReadStreamForwardAsync(streamName, sliceStart, sliceCount, cancellationToken)
+				.ConfigureAwait(false);
+
+			if (currentSlice is StreamNotFoundSlice)
+				throw new AggregateNotFoundException(aggregate.Id, aggregate.GetType());
+			if (currentSlice is StreamDeletedSlice)
+				throw new AggregateDeletedException(aggregate.Id, aggregate.GetType());
+
+			sliceStart = currentSlice.NextEventNumber;
+			aggregate.UpdateWithEvents(
+				currentSlice.Events.Select(evt => eventSerializer.Deserialize(evt)).OfType<object>(),
+				aggregate.ExpectedVersion);
+		} while (version > currentSlice.NextEventNumber && !currentSlice.IsEndOfStream);
+
+		if (version != int.MaxValue && aggregate.ExpectedVersion != version - 1)
+			throw new AggregateVersionException(aggregate.Id, aggregate.GetType(), version, aggregate.ExpectedVersion);
+	}
+
+	/// <inheritdoc/>
+	public Task DeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
+		connection.DeleteStreamAsync(streamNameBuilder.GenerateForAggregate(aggregate.GetType(), aggregate.Id),
+			aggregate.ExpectedVersion, cancellationToken);
+
+	/// <inheritdoc/>
+	public Task HardDeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default) =>
+		connection.HardDeleteStreamAsync(streamNameBuilder.GenerateForAggregate(aggregate.GetType(), aggregate.Id),
+			aggregate.ExpectedVersion, cancellationToken);
 }

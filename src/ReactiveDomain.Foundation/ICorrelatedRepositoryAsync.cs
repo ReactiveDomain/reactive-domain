@@ -41,4 +41,10 @@ public interface ICorrelatedRepositoryAsync {
 	/// <exception cref="WrongExpectedVersionException">The stream has moved on since the aggregate was loaded; this call wrote nothing.</exception>
 	/// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
 	Task<StreamCheckpoint> SaveAndContinueAsync(IEventSource aggregate, CancellationToken cancellationToken = default);
+
+	/// <inheritdoc cref="IRepositoryAsync.DeleteAsync"/>
+	Task DeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default);
+
+	/// <inheritdoc cref="IRepositoryAsync.HardDeleteAsync"/>
+	Task HardDeleteAsync(IEventSource aggregate, CancellationToken cancellationToken = default);
 }
