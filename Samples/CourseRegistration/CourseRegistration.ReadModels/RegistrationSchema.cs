@@ -6,8 +6,9 @@ namespace CourseRegistration.ReadModels;
 
 /// <summary>The read-side tables: the sample's own, and the projections' bookkeeping from <see cref="ProjectionSchema"/>.</summary>
 /// <remarks>
-/// Idempotent: safe to run on every start, by several instances at once. The tables are created in their first shape and every later change is a step after that, so a new
-/// database and an upgraded one end up identical. A change a backfill cannot express (a column computed
+/// Idempotent: safe to run on every start, by several instances at once. The tables are created in
+/// their first shape and every later change is a step after that, so a new database and an upgraded
+/// one end up identical. A change a backfill cannot express (a column computed
 /// from events no row kept) needs the projection rebuilt instead; see <see cref="ProjectionReset"/>.
 /// </remarks>
 public static class RegistrationSchema {
@@ -111,15 +112,6 @@ public static class RegistrationSchema {
 		""";
 
 	/// <summary>Creates any table or index that does not exist yet.</summary>
-	public static void Create(NpgsqlDataSource dataSource) {
-		using var connection = dataSource.OpenConnection();
-		using var transaction = connection.BeginTransaction();
-		// IF NOT EXISTS does not cover a concurrent creator: both see no table and one fails on the
-		// catalog's unique index. The lock lets one instance through at a time, and is held over
-		// ProjectionSchema.Create too: that runs on its own connection and takes no lock.
-		connection.Execute("SELECT pg_advisory_xact_lock(hashtext('course_registration.schema'))", transaction: transaction);
-		ProjectionSchema.Create(dataSource);
-		connection.Execute(Sql, transaction: transaction);
-		transaction.Commit();
-	}
+	public static void Create(NpgsqlDataSource dataSource) =>
+		ProjectionSchema.Create(dataSource, (connection, transaction) => connection.Execute(Sql, transaction: transaction));
 }

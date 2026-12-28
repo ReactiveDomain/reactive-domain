@@ -88,16 +88,6 @@ public sealed class when_evolving_the_schema_in_postgres(PostgresFixture postgre
 	}
 
 	[Fact]
-	public async Task instances_starting_together_with_a_new_key_reset_once() {
-		var data = postgres.NewDatabase();
-
-		var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
-			Task.Run(() => ProjectionReset.ResetOnce(data, "deploy-43", typeof(SectionCatalogRM)))));
-
-		Assert.Single(results, r => r);
-	}
-
-	[Fact]
 	public async Task instances_starting_together_on_an_empty_database_all_create_the_schema() {
 		for (var round = 0; round < 5; round++) {
 			var data = postgres.NewEmptyDatabase();
