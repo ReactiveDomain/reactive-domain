@@ -69,6 +69,29 @@ public sealed class GrpcConnectionWrapperMappingTests {
 	}
 
 	[Fact]
+	public void a_partitioned_connection_sees_partition_relative_stream_names() {
+		var source = MakeEvent("p1.account-123", 7, "CreditApplied", position: new EsdbPosition(100, 100));
+		var link = MakeEvent("$ce-p1.account", 42, "$>", position: new EsdbPosition(200, 200));
+		var resolved = new ResolvedEvent(source, link, commitPosition: 200);
+
+		var projected = Assert.IsType<ProjectedEvent>(GrpcConnectionWrapper.ToRecordedEvent(resolved, "p1"));
+
+		Assert.Equal("$ce-account", projected.ProjectedStream);
+		Assert.Equal("account-123", projected.EventStreamId);
+	}
+
+	[Theory]
+	[InlineData("p1.account-123", "account-123")] // qualified plain name
+	[InlineData("account-123", "account-123")] // already relative
+	[InlineData("$ce-p1.account", "$ce-account")] // qualified after the category marker
+	[InlineData("$et-CreditApplied", "$et-CreditApplied")] // event types carry no partition
+	[InlineData("$streams", "$streams")] // system streams carry no partition
+	[InlineData("$$p1.account-123", "$$account-123")] // metadata of a qualified stream
+	[InlineData("p1x.account-123", "p1x.account-123")] // another partition's prefix is not this one's
+	public void unqualify_strips_only_this_partitions_prefix(string wire, string expected) =>
+		Assert.Equal(expected, GrpcConnectionWrapper.Unqualify(wire, "p1"));
+
+	[Fact]
 	public void created_epoch_is_unix_milliseconds_not_ticks() {
 		var source = MakeEvent("s", 0, "T");
 		var resolved = new ResolvedEvent(source, null, commitPosition: 1);

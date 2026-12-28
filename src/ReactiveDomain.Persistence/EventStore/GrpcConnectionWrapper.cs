@@ -38,6 +38,7 @@ namespace ReactiveDomain.EventStore;
 /// </remarks>
 public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamStoreConnectionAsync {
 	private readonly KurrentDBClient _client;
+	private readonly string? _partition;
 	private readonly ILogger _logger;
 	private readonly HashSet<IDisposable> _subscriptions = new();
 	private readonly object _subscriptionsLock = new();
@@ -55,7 +56,9 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 	/// </param>
 	/// <param name="partition">
 	/// Optional partition header value stamped on every call. Pass as a named argument when also
-	/// omitting credentials.
+	/// omitting credentials. Stream names stay partition-relative on this connection: a host that
+	/// reports them partition-qualified (<c>{partition}.{stream}</c>) has the prefix stripped on
+	/// delivery, so names read back match the names sent.
 	/// </param>
 	/// <param name="createHttpMessageHandler">
 	/// Optional handler factory (e.g. ASP.NET TestServer <c>CreateHandler</c>) so the client can talk
@@ -72,6 +75,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		Func<HttpMessageHandler>? createHttpMessageHandler = null,
 		ILogger? logger = null) {
 		ConnectionName = connectionName;
+		_partition = partition;
 		_logger = logger ?? LogManager.GetLogger(nameof(GrpcConnectionWrapper));
 		_client = CreateClient(connectionString, partition, createHttpMessageHandler, credentials);
 	}
@@ -100,6 +104,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		ILogger? logger = null) {
 		ArgumentNullException.ThrowIfNull(bearerToken);
 		ConnectionName = connectionName;
+		_partition = partition;
 		_logger = logger ?? LogManager.GetLogger(nameof(GrpcConnectionWrapper));
 		_client = CreateClient(connectionString, partition, createHttpMessageHandler, bearerToken);
 	}
@@ -275,7 +280,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		ValidateForwardRead(start, count);
 
 		try {
-			var read = new StreamRead();
+			var read = new StreamRead(_partition);
 			foreach (var message in _client.ReadStreamAsync(Direction.Forwards, stream, new EsdbStreamPosition((ulong)start),
 							 count, resolveLinkTos: true).Messages
 						 .ToBlockingEnumerable()) {
@@ -312,7 +317,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		ValidateBackwardRead(start, count);
 
 		try {
-			var read = new StreamRead();
+			var read = new StreamRead(_partition);
 			foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, ToBackwardStart(start),
 							 count, resolveLinkTos: true).Messages
 						 .ToBlockingEnumerable()) {
@@ -346,7 +351,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 	private async Task<StreamRead> ReadAsync(Direction direction, string stream, EsdbStreamPosition from, long count,
 		CancellationToken cancellationToken) {
 		cancellationToken.ThrowIfCancellationRequested();
-		var read = new StreamRead();
+		var read = new StreamRead(_partition);
 		await foreach (var message in _client.ReadStreamAsync(direction, stream, from, count, resolveLinkTos: true,
 						   cancellationToken: cancellationToken).Messages.ConfigureAwait(false)) {
 			read.Add(message);
@@ -402,7 +407,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 	}
 
 	/// <summary>Collects one read's messages and turns them into a slice.</summary>
-	private sealed class StreamRead {
+	private sealed class StreamRead(string? partition) {
 		private readonly List<RecordedEventRD> _events = [];
 		private long _lastEventNumber = -1;
 		private bool _notFound;
@@ -419,7 +424,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 					_lastEventNumber = position.ToInt64();
 					break;
 				case StreamMessage.Event(var resolvedEvent):
-					var recorded = ToRecordedEvent(resolvedEvent);
+					var recorded = ToRecordedEvent(resolvedEvent, partition);
 					if (recorded is not null) {
 						_events.Add(recorded);
 					}
@@ -478,7 +483,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 					}
 
 					try {
-						var recorded = ToRecordedEvent(resolvedEvent);
+						var recorded = ToRecordedEvent(resolvedEvent, _partition);
 						if (recorded is not null) {
 							eventAppeared(recorded);
 						}
@@ -526,7 +531,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 							continue;
 						case StreamMessage.Event(var resolvedEvent):
 							try {
-								var recorded = ToRecordedEvent(resolvedEvent);
+								var recorded = ToRecordedEvent(resolvedEvent, _partition);
 								if (recorded is not null) {
 									eventAppeared(recorded);
 								}
@@ -567,7 +572,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 					if (message is not StreamMessage.Event(var resolvedEvent))
 						continue;
 					try {
-						var recorded = ToRecordedEvent(resolvedEvent);
+						var recorded = ToRecordedEvent(resolvedEvent, _partition);
 						if (recorded is not null) {
 							eventAppeared(recorded);
 						}
@@ -603,7 +608,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		_ = Task.Run(async () => {
 			try {
 				await foreach (var message in _client
-								   .SubscribeToAll(FromAll.After(ToEsdbPosition(from)), resolveLinkTos,
+								   .SubscribeToAll(ToFromAll(from), resolveLinkTos,
 									   cancellationToken: cts.Token)
 								   .Messages.WithCancellation(cts.Token)) {
 					established.TrySetResult();
@@ -613,7 +618,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 							continue;
 						case StreamMessage.Event(var resolvedEvent):
 							try {
-								var recorded = ToRecordedEvent(resolvedEvent);
+								var recorded = ToRecordedEvent(resolvedEvent, _partition);
 								if (recorded is not null) {
 									eventAppeared(recorded);
 								}
@@ -649,7 +654,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		_ = Task.Run(async () => {
 			try {
 				await foreach (var message in _client
-								   .SubscribeToAll(FromAll.After(ToEsdbPosition(from)), resolveLinkTos,
+								   .SubscribeToAll(ToFromAll(from), resolveLinkTos,
 									   filterOptions, cancellationToken: cts.Token)
 								   .Messages.WithCancellation(cts.Token)) {
 					established.TrySetResult();
@@ -662,7 +667,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 							continue;
 						case StreamMessage.Event(var resolvedEvent):
 							try {
-								var recorded = ToRecordedEvent(resolvedEvent);
+								var recorded = ToRecordedEvent(resolvedEvent, _partition);
 								if (recorded is not null) {
 									eventAppeared(recorded);
 								}
@@ -727,7 +732,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped = null, bool resolveLinkTos = false,
 		CancellationToken cancellationToken = default) {
 		var filterOptions = filter is null ? null : new SubscriptionFilterOptions(ToClientFilter(filter));
-		return SubscribeAsync(token => _client.SubscribeToAll(FromAll.After(ToEsdbPosition(from)), resolveLinkTos,
+		return SubscribeAsync(token => _client.SubscribeToAll(ToFromAll(from), resolveLinkTos,
 				filterOptions, cancellationToken: token),
 			eventAppeared, liveProcessingStarted, checkpointReached, subscriptionDropped, cancellationToken);
 	}
@@ -781,7 +786,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 						case StreamMessage.AllStreamCheckpointReached(var position):
 							checkpointReached?.Invoke(FromEsdbPosition(position));
 							break;
-						case StreamMessage.Event(var resolvedEvent) when ToRecordedEvent(resolvedEvent) is { } recorded:
+						case StreamMessage.Event(var resolvedEvent) when ToRecordedEvent(resolvedEvent, _partition) is { } recorded:
 							await eventAppeared(recorded, stopping).ConfigureAwait(false);
 							break;
 					}
@@ -959,7 +964,10 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 	/// when the backend supplies <c>OriginalPosition</c>. Returns null when the resolved event is missing
 	/// (deleted/scavenged link target).
 	/// </summary>
-	internal static RecordedEventRD? ToRecordedEvent(ResolvedEvent resolvedEvent) {
+	internal static RecordedEventRD? ToRecordedEvent(ResolvedEvent resolvedEvent) =>
+		ToRecordedEvent(resolvedEvent, partition: null);
+
+	internal static RecordedEventRD? ToRecordedEvent(ResolvedEvent resolvedEvent, string? partition) {
 		// KurrentDB annotates Event as non-null, but it can be null for deleted/scavenged link targets.
 		EventRecord? evt = resolvedEvent.Event;
 		if (evt is null) {
@@ -973,9 +981,9 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 
 		if (resolvedEvent.Link is not null) {
 			return new ProjectedEvent(
-				resolvedEvent.Link.EventStreamId,
+				Unqualify(resolvedEvent.Link.EventStreamId, partition),
 				evt.EventNumber.ToInt64(),
-				evt.EventStreamId,
+				Unqualify(evt.EventStreamId, partition),
 				evt.EventId.ToGuid(),
 				resolvedEvent.OriginalEventNumber.ToInt64(),
 				evt.EventType,
@@ -987,7 +995,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 				position);
 		}
 
-		return new RecordedEventRD(evt.EventStreamId, evt.EventId.ToGuid(),
+		return new RecordedEventRD(Unqualify(evt.EventStreamId, partition), evt.EventId.ToGuid(),
 			resolvedEvent.OriginalEventNumber.ToInt64(),
 			evt.EventType,
 			evt.Data.ToArray(),
@@ -998,8 +1006,46 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 			position);
 	}
 
+	/// <summary>
+	/// A partition-qualified name as this connection's callers know it: a leading
+	/// <c>{partition}.</c> is stripped, inside the <c>$ce-</c> and <c>$$</c> markers where a host
+	/// qualifies after them, and system names are left alone. The inverse of the StreamStore host's
+	/// client-facing qualification, so a name read back matches the name sent.
+	/// </summary>
+	internal static string Unqualify(string name, string? partition) {
+		if (partition is null) {
+			return name;
+		}
+
+		if (name.StartsWith("$$", StringComparison.Ordinal)) {
+			return "$$" + Unqualify(name[2..], partition);
+		}
+
+		if (name.StartsWith("$ce-", StringComparison.Ordinal)) {
+			return "$ce-" + Strip(name[4..], partition);
+		}
+
+		return name.StartsWith('$') ? name : Strip(name, partition);
+
+		static string Strip(string value, string partition) =>
+			value.StartsWith(partition, StringComparison.Ordinal)
+			&& value.Length > partition.Length
+			&& value[partition.Length] == '.'
+				? value[(partition.Length + 1)..]
+				: value;
+	}
+
 	private static EsdbPosition ToEsdbPosition(PositionRD position) =>
 		new((ulong)position.CommitPosition, (ulong)position.PreparePosition);
+
+	/// <summary>
+	/// <see cref="PositionRD.Start"/> replays the whole log, <see cref="PositionRD.End"/> subscribes
+	/// live-only, and any other position resumes after the entry it names.
+	/// </summary>
+	private static FromAll ToFromAll(PositionRD from) =>
+		from.CompareTo(PositionRD.Start) == 0 ? FromAll.Start
+		: from.CompareTo(PositionRD.End) == 0 ? FromAll.End
+		: FromAll.After(ToEsdbPosition(from));
 
 	private static StreamState ToStreamState(long expectedVersion) {
 		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -2);
