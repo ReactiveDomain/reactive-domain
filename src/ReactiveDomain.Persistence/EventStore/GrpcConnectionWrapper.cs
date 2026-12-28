@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reactive;
+using Grpc.Core;
 using Grpc.Core.Interceptors;
 using KurrentDB.Client;
 using ReactiveDomain.Grpc;
@@ -30,8 +31,11 @@ namespace ReactiveDomain.EventStore;
 /// <see cref="UserCredentials"/> on individual methods are not supported and throw
 /// <see cref="NotSupportedException"/>: the .NET gRPC client drops per-call credentials on insecure
 /// (h2c) channels, so connection-wide headers are the reliable mechanism (unlike the TCP wrapper).
+/// <para>The synchronous members park the calling thread until a thread pool thread completes the call.
+/// From a pool thread prefer <see cref="IStreamStoreConnectionAsync"/>, which this same instance also
+/// implements.</para>
 /// </remarks>
-public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc {
+public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamStoreConnectionAsync {
 	private readonly KurrentDBClient _client;
 	private readonly ILogger _logger;
 	private readonly HashSet<IDisposable> _subscriptions = new();
@@ -202,7 +206,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc {
 	public WriteResult AppendToStream(string stream, long expectedVersion, UserCredentialsRD? credentials = null,
 		params EventDataRD[] events) {
 		RejectPerCallCredentials(credentials);
-		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -3);
+		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -2);
 		IWriteResult result;
 		try {
 			result = _client.AppendToStreamAsync(stream, ToStreamState(expectedVersion), events.Select(ToEventData))
@@ -212,118 +216,141 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc {
 				(int)expectedVersion, ex);
 		}
 
-		return result switch {
+		return ToWriteResult(result, stream, expectedVersion);
+	}
+
+	/// <inheritdoc/>
+	public async Task<WriteResult> AppendToStreamAsync(string stream, long expectedVersion,
+		IEnumerable<EventDataRD> events, CancellationToken cancellationToken = default) {
+		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -2);
+		ArgumentNullException.ThrowIfNull(events);
+		cancellationToken.ThrowIfCancellationRequested();
+		// Materialized here because the client enumerates later, and on a thread of its choosing.
+		var toAppend = events.Select(ToEventData).ToArray();
+		IWriteResult result;
+		Task<IWriteResult>? append = null;
+		try {
+			append = _client.AppendToStreamAsync(stream, ToStreamState(expectedVersion), toAppend,
+				cancellationToken: cancellationToken);
+			// WaitAsync because the client stops watching its token once a batched append is queued.
+			result = await append.WaitAsync(cancellationToken).ConfigureAwait(false);
+		} catch (KurrentDB.Client.WrongExpectedVersionException ex) {
+			throw new WrongExpectedVersionExceptionRD(stream, (int)ex.ActualStreamState.ToInt64(),
+				(int)expectedVersion, ex);
+		} catch (Exception ex) when (IsCancellation(ex, cancellationToken)) {
+			// WaitAsync may have left the append running; observe its fault so it is not raised as unobserved.
+			_ = append?.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+				TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+			throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+		}
+
+		return ToWriteResult(result, stream, expectedVersion);
+	}
+
+	private static WriteResult ToWriteResult(IWriteResult result, string stream, long expectedVersion) =>
+		result switch {
 			SuccessResult success => new WriteResult(success.NextExpectedVersion, FromEsdbPosition(success.LogPosition)),
 			WrongExpectedVersionResult wev => throw new WrongExpectedVersionExceptionRD(stream,
 				(int)wev.ActualStreamState.ToInt64(), (int)expectedVersion),
 			_ => throw new InvalidOperationException($"Unexpected result type: {result.GetType().Name}")
 		};
-	}
+
+	// The client reports a cancelled call as either exception, depending on where the token caught it, and
+	// the second may name a token of its own. Callers are owed one exception naming theirs.
+	private static bool IsCancellation(Exception ex, CancellationToken cancellationToken) =>
+		cancellationToken.IsCancellationRequested &&
+		ex is RpcException { StatusCode: StatusCode.Cancelled } or OperationCanceledException;
 
 	/// <inheritdoc cref="IStreamStoreConnection"/>
 	public StreamEventsSlice ReadStreamForward(string stream, long start, long count,
 		UserCredentialsRD? credentials = null) {
 		RejectPerCallCredentials(credentials);
-		ArgumentOutOfRangeException.ThrowIfGreaterThan(count, int.MaxValue);
-		ArgumentOutOfRangeException.ThrowIfNegative(start);
+		ValidateForwardRead(start, count);
 
-		var events = new List<RecordedEventRD>();
-		var lastEventNumber = -1L;
-		var notFound = false;
+		var read = new StreamRead();
 		foreach (var message in _client.ReadStreamAsync(Direction.Forwards, stream, new EsdbStreamPosition((ulong)start),
 						 count, resolveLinkTos: true).Messages
 					 .ToBlockingEnumerable()) {
-			switch (message) {
-				case StreamMessage.NotFound:
-					notFound = true;
-					break;
-				case StreamMessage.LastStreamPosition(var position):
-					lastEventNumber = position.ToInt64();
-					break;
-				case StreamMessage.Event(var resolvedEvent):
-					var recorded = ToRecordedEvent(resolvedEvent);
-					if (recorded is not null) {
-						events.Add(recorded);
-					}
-					break;
-			}
+			read.Add(message);
 		}
 
-		if (notFound) {
-			return new StreamNotFoundSlice(stream);
+		return read.ToForwardSlice(stream, start, read.LacksLastEventNumber ? TryGetLastEventNumber(stream) : null);
+	}
+
+	/// <inheritdoc/>
+	public async Task<StreamEventsSlice> ReadStreamForwardAsync(string stream, long start, long count,
+		CancellationToken cancellationToken = default) {
+		ValidateForwardRead(start, count);
+		try {
+			var read = await ReadAsync(Direction.Forwards, stream, new EsdbStreamPosition((ulong)start), count,
+				cancellationToken).ConfigureAwait(false);
+			return read.ToForwardSlice(stream, start, read.LacksLastEventNumber
+				? await TryGetLastEventNumberAsync(stream, cancellationToken).ConfigureAwait(false)
+				: null);
+		} catch (KurrentDB.Client.StreamDeletedException) {
+			return new StreamDeletedSlice(stream);
+		} catch (Exception ex) when (IsCancellation(ex, cancellationToken)) {
+			throw new OperationCanceledException(ex.Message, ex, cancellationToken);
 		}
-
-		if (events.Count == 0 && lastEventNumber < 0) {
-			var last = TryGetLastEventNumber(stream);
-			if (last is null) {
-				return new StreamNotFoundSlice(stream);
-			}
-
-			lastEventNumber = last.Value;
-		} else if (lastEventNumber < 0) {
-			lastEventNumber = events[^1].EventNumber;
-		}
-
-		var nextEventNumber = events.Count > 0
-			? events[^1].EventNumber + 1
-			: Math.Min(start, lastEventNumber + 1);
-		var isEndOfStream = (events.Count > 0 ? events[^1].EventNumber : start - 1) >= lastEventNumber;
-
-		return new StreamEventsSlice(stream, start, ReadDirection.Forward, events.ToArray(), nextEventNumber,
-			lastEventNumber, isEndOfStream);
 	}
 
 	/// <inheritdoc cref="IStreamStoreConnection"/>
 	public StreamEventsSlice ReadStreamBackward(string stream, long start, long count,
 		UserCredentialsRD? credentials = null) {
 		RejectPerCallCredentials(credentials);
-		ArgumentOutOfRangeException.ThrowIfGreaterThan(count, int.MaxValue);
-		ArgumentOutOfRangeException.ThrowIfLessThan(start, -1);
-		var from = start < 0 ? EsdbStreamPosition.End : new EsdbStreamPosition((ulong)start);
+		ValidateBackwardRead(start, count);
 
-		var events = new List<RecordedEventRD>();
-		var lastEventNumber = -1L;
-		var notFound = false;
-		foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, from,
+		var read = new StreamRead();
+		foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, ToBackwardStart(start),
 						 count, resolveLinkTos: true).Messages
 					 .ToBlockingEnumerable()) {
-			switch (message) {
-				case StreamMessage.NotFound:
-					notFound = true;
-					break;
-				case StreamMessage.LastStreamPosition(var position):
-					lastEventNumber = position.ToInt64();
-					break;
-				case StreamMessage.Event(var resolvedEvent):
-					var recorded = ToRecordedEvent(resolvedEvent);
-					if (recorded is not null) {
-						events.Add(recorded);
-					}
-					break;
-			}
+			read.Add(message);
 		}
 
-		if (notFound) {
-			return new StreamNotFoundSlice(stream);
-		}
-
-		if (events.Count == 0 && lastEventNumber < 0) {
-			var last = TryGetLastEventNumber(stream);
-			if (last is null) {
-				return new StreamNotFoundSlice(stream);
-			}
-
-			lastEventNumber = last.Value;
-		} else if (lastEventNumber < 0) {
-			lastEventNumber = events.Count > 0 ? events[0].EventNumber : -1;
-		}
-
-		var nextEventNumber = events.Count > 0 ? events[^1].EventNumber - 1 : start - count;
-		var isEndOfStream = events.Count > 0 && events[^1].EventNumber == 0;
-
-		return new StreamEventsSlice(stream, start, ReadDirection.Backward, events.ToArray(), nextEventNumber,
-			lastEventNumber, isEndOfStream);
+		return read.ToBackwardSlice(stream, start, count,
+			read.LacksLastEventNumber ? TryGetLastEventNumber(stream) : null);
 	}
+
+	/// <inheritdoc/>
+	public async Task<StreamEventsSlice> ReadStreamBackwardAsync(string stream, long start, long count,
+		CancellationToken cancellationToken = default) {
+		ValidateBackwardRead(start, count);
+		try {
+			var read = await ReadAsync(Direction.Backwards, stream, ToBackwardStart(start), count,
+				cancellationToken).ConfigureAwait(false);
+			return read.ToBackwardSlice(stream, start, count, read.LacksLastEventNumber
+				? await TryGetLastEventNumberAsync(stream, cancellationToken).ConfigureAwait(false)
+				: null);
+		} catch (KurrentDB.Client.StreamDeletedException) {
+			return new StreamDeletedSlice(stream);
+		} catch (Exception ex) when (IsCancellation(ex, cancellationToken)) {
+			throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+		}
+	}
+
+	private async Task<StreamRead> ReadAsync(Direction direction, string stream, EsdbStreamPosition from, long count,
+		CancellationToken cancellationToken) {
+		cancellationToken.ThrowIfCancellationRequested();
+		var read = new StreamRead();
+		await foreach (var message in _client.ReadStreamAsync(direction, stream, from, count, resolveLinkTos: true,
+						   cancellationToken: cancellationToken).Messages.ConfigureAwait(false)) {
+			read.Add(message);
+		}
+		return read;
+	}
+
+	private static void ValidateForwardRead(long start, long count) {
+		ArgumentOutOfRangeException.ThrowIfGreaterThan(count, int.MaxValue);
+		ArgumentOutOfRangeException.ThrowIfNegative(start);
+	}
+
+	private static void ValidateBackwardRead(long start, long count) {
+		ArgumentOutOfRangeException.ThrowIfGreaterThan(count, int.MaxValue);
+		ArgumentOutOfRangeException.ThrowIfLessThan(start, -1);
+	}
+
+	private static EsdbStreamPosition ToBackwardStart(long start) =>
+		start < 0 ? EsdbStreamPosition.End : new EsdbStreamPosition((ulong)start);
 
 	private long? TryGetLastEventNumber(string stream) {
 		foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, EsdbStreamPosition.End, 1,
@@ -332,13 +359,90 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc {
 				case StreamMessage.NotFound:
 					return null;
 				case StreamMessage.Event(var resolvedEvent):
-					// KurrentDB annotates Event as non-null, but it can be null for deleted/scavenged links.
-					EventRecord? evt = resolvedEvent.Event;
-					return evt is null ? null : evt.EventNumber.ToInt64();
+					return EventNumberOrNull(resolvedEvent);
 			}
 		}
 
 		return null;
+	}
+
+	private async Task<long?> TryGetLastEventNumberAsync(string stream, CancellationToken cancellationToken) {
+		await foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, EsdbStreamPosition.End, 1,
+						   resolveLinkTos: false, cancellationToken: cancellationToken).Messages.ConfigureAwait(false)) {
+			switch (message) {
+				case StreamMessage.NotFound:
+					return null;
+				case StreamMessage.Event(var resolvedEvent):
+					return EventNumberOrNull(resolvedEvent);
+			}
+		}
+
+		return null;
+	}
+
+	private static long? EventNumberOrNull(ResolvedEvent resolvedEvent) {
+		// KurrentDB annotates Event as non-null, but it can be null for deleted/scavenged links.
+		EventRecord? evt = resolvedEvent.Event;
+		return evt?.EventNumber.ToInt64();
+	}
+
+	/// <summary>Collects one read's messages and turns them into a slice.</summary>
+	private sealed class StreamRead {
+		private readonly List<RecordedEventRD> _events = [];
+		private long _lastEventNumber = -1;
+		private bool _notFound;
+
+		/// <summary>True when the read said nothing about where the stream ends, so the caller must look it up.</summary>
+		public bool LacksLastEventNumber => !_notFound && _events.Count == 0 && _lastEventNumber < 0;
+
+		public void Add(StreamMessage message) {
+			switch (message) {
+				case StreamMessage.NotFound:
+					_notFound = true;
+					break;
+				case StreamMessage.LastStreamPosition(var position):
+					_lastEventNumber = position.ToInt64();
+					break;
+				case StreamMessage.Event(var resolvedEvent):
+					var recorded = ToRecordedEvent(resolvedEvent);
+					if (recorded is not null) {
+						_events.Add(recorded);
+					}
+					break;
+			}
+		}
+
+		public StreamEventsSlice ToForwardSlice(string stream, long start, long? lookedUpLastEventNumber) {
+			if (_notFound || LacksLastEventNumber && lookedUpLastEventNumber is null) {
+				return new StreamNotFoundSlice(stream);
+			}
+
+			var lastEventNumber = _lastEventNumber >= 0
+				? _lastEventNumber
+				: lookedUpLastEventNumber ?? _events[^1].EventNumber;
+			var nextEventNumber = _events.Count > 0
+				? _events[^1].EventNumber + 1
+				: Math.Min(start, lastEventNumber + 1);
+			var isEndOfStream = (_events.Count > 0 ? _events[^1].EventNumber : start - 1) >= lastEventNumber;
+
+			return new StreamEventsSlice(stream, start, ReadDirection.Forward, _events.ToArray(), nextEventNumber,
+				lastEventNumber, isEndOfStream);
+		}
+
+		public StreamEventsSlice ToBackwardSlice(string stream, long start, long count, long? lookedUpLastEventNumber) {
+			if (_notFound || LacksLastEventNumber && lookedUpLastEventNumber is null) {
+				return new StreamNotFoundSlice(stream);
+			}
+
+			var lastEventNumber = _lastEventNumber >= 0
+				? _lastEventNumber
+				: lookedUpLastEventNumber ?? _events[0].EventNumber;
+			var nextEventNumber = _events.Count > 0 ? _events[^1].EventNumber - 1 : start - count;
+			var isEndOfStream = _events.Count > 0 && _events[^1].EventNumber == 0;
+
+			return new StreamEventsSlice(stream, start, ReadDirection.Backward, _events.ToArray(), nextEventNumber,
+				lastEventNumber, isEndOfStream);
+		}
 	}
 
 	/// <inheritdoc cref="IStreamStoreConnection"/>
@@ -568,6 +672,133 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc {
 		return TrackSubscription(cts);
 	}
 
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToStreamAsync(string stream,
+		Func<RecordedEventRD, CancellationToken, Task> eventAppeared,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped = null,
+		CancellationToken cancellationToken = default) =>
+		SubscribeAsync(token => _client.SubscribeToStream(stream, FromStream.End, resolveLinkTos: true,
+			cancellationToken: token), eventAppeared, null, null, subscriptionDropped, cancellationToken);
+
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToStreamFromAsync(string stream, long? lastCheckpoint,
+		Func<RecordedEventRD, CancellationToken, Task> eventAppeared, Action? liveProcessingStarted = null,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped = null,
+		CancellationToken cancellationToken = default) {
+		var from = lastCheckpoint is { } last ? FromStream.After(new EsdbStreamPosition((ulong)last)) : FromStream.Start;
+		return SubscribeAsync(token => _client.SubscribeToStream(stream, from, resolveLinkTos: true,
+			cancellationToken: token), eventAppeared, liveProcessingStarted, null, subscriptionDropped, cancellationToken);
+	}
+
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToAllAsync(Func<RecordedEventRD, CancellationToken, Task> eventAppeared,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped = null, bool resolveLinkTos = true,
+		CancellationToken cancellationToken = default) =>
+		SubscribeAsync(token => _client.SubscribeToAll(FromAll.End, resolveLinkTos, cancellationToken: token),
+			eventAppeared, null, null, subscriptionDropped, cancellationToken);
+
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToAllFromAsync(PositionRD from,
+		Func<RecordedEventRD, CancellationToken, Task> eventAppeared, Action? liveProcessingStarted = null,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped = null, bool resolveLinkTos = true,
+		CancellationToken cancellationToken = default) =>
+		SubscribeToAllFilteredAsync(from, eventAppeared, null, liveProcessingStarted, null, subscriptionDropped,
+			resolveLinkTos, cancellationToken);
+
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToAllFilteredAsync(PositionRD from,
+		Func<RecordedEventRD, CancellationToken, Task> eventAppeared, StreamStoreEventFilter? filter,
+		Action? liveProcessingStarted = null, Action<PositionRD>? checkpointReached = null,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped = null, bool resolveLinkTos = false,
+		CancellationToken cancellationToken = default) {
+		var filterOptions = filter is null ? null : new SubscriptionFilterOptions(ToClientFilter(filter));
+		return SubscribeAsync(token => _client.SubscribeToAll(FromAll.After(ToEsdbPosition(from)), resolveLinkTos,
+				filterOptions, cancellationToken: token),
+			eventAppeared, liveProcessingStarted, checkpointReached, subscriptionDropped, cancellationToken);
+	}
+
+	private async Task<IDisposable> SubscribeAsync(
+		Func<CancellationToken, KurrentDBClient.StreamSubscriptionResult> subscribe,
+		Func<RecordedEventRD, CancellationToken, Task> eventAppeared,
+		Action? liveProcessingStarted,
+		Action<PositionRD>? checkpointReached,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped,
+		CancellationToken cancellationToken) {
+		ArgumentNullException.ThrowIfNull(eventAppeared);
+		cancellationToken.ThrowIfCancellationRequested();
+		var cts = new CancellationTokenSource();
+		// Read before the pump can finish and dispose the source, after which the token is out of reach.
+		var stopping = cts.Token;
+		var subscription = new SubscriptionDisposable(cts);
+		lock (_subscriptionsLock) {
+			// Under the lock Close takes, so a subscription is either among those it ends or refused here.
+			ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+			_subscriptions.Add(subscription);
+		}
+
+		var established = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		_ = Task.Run(PumpAsync, CancellationToken.None);
+		try {
+			await EnsureEstablishedAsync(established, EstablishTimeout, cancellationToken).ConfigureAwait(false);
+		} catch {
+			subscription.Dispose();
+			throw;
+		}
+		return subscription;
+
+		async Task PumpAsync() {
+			var reason = SubscriptionDropReasonRD.ServerError;
+			Exception? error = null;
+			try {
+				var live = false;
+				await foreach (var message in subscribe(stopping).Messages.WithCancellation(stopping).ConfigureAwait(false)) {
+					// The caller may have given up waiting, and is owed no event for a handle it never got.
+					if (!established.TrySetResult() && !established.Task.IsCompletedSuccessfully) {
+						break;
+					}
+					reason = SubscriptionDropReasonRD.SubscribingError;
+					switch (message) {
+						// The store says this again each time a subscription that fell behind catches up.
+						case StreamMessage.CaughtUp when !live:
+							live = true;
+							liveProcessingStarted?.Invoke();
+							break;
+						case StreamMessage.AllStreamCheckpointReached(var position):
+							checkpointReached?.Invoke(FromEsdbPosition(position));
+							break;
+						case StreamMessage.Event(var resolvedEvent) when ToRecordedEvent(resolvedEvent) is { } recorded:
+							await eventAppeared(recorded, stopping).ConfigureAwait(false);
+							break;
+					}
+					reason = SubscriptionDropReasonRD.ServerError;
+				}
+			} catch (Exception ex) {
+				error = ex;
+			}
+			if (stopping.IsCancellationRequested) {
+				reason = SubscriptionDropReasonRD.UserInitiated;
+			}
+			lock (_subscriptionsLock) {
+				_subscriptions.Remove(subscription);
+			}
+			subscription.Dispose();
+
+			// True when no handle was handed out: the failure goes to whoever is awaiting one, not to the callback.
+			if (established.TrySetException(new InvalidOperationException("Subscription failed to establish.", error)) ||
+				!established.Task.IsCompletedSuccessfully) {
+				return;
+			}
+			if (reason != SubscriptionDropReasonRD.UserInitiated) {
+				_logger.Error("A subscription ended ({0}): {1}", reason, error?.ToString() ?? "the store closed it");
+			}
+			try {
+				subscriptionDropped?.Invoke(reason, error);
+			} catch (Exception ex) {
+				_logger.ErrorException(ex, "An error occurred in the subscriptionDropped callback");
+			}
+		}
+	}
+
 	internal static IEventFilter ToClientFilter(StreamStoreEventFilter filter) => filter.Kind switch {
 		StreamStoreEventFilter.FilterKind.ExcludeSystemEvents => KurrentDB.Client.EventTypeFilter.ExcludeSystemEvents(),
 		StreamStoreEventFilter.FilterKind.EventTypePrefix => KurrentDB.Client.EventTypeFilter.Prefix(filter.Prefixes.ToArray()),
@@ -624,6 +855,26 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc {
 			establishedTask.Exception?.GetBaseException());
 	}
 
+	/// <summary>
+	/// Waits for the pump to signal establishment. On a timeout or a cancellation, settles
+	/// <paramref name="established"/> with it so that the pump and the caller agree that no handle was
+	/// handed out; if the pump settled it first, that outcome stands.
+	/// </summary>
+	internal static async Task EnsureEstablishedAsync(TaskCompletionSource established, TimeSpan timeout,
+		CancellationToken cancellationToken) {
+		Exception abandoned;
+		try {
+			await established.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+			return;
+		} catch (TimeoutException) {
+			abandoned = new TimeoutException($"Subscription was not established within {timeout.TotalSeconds:0} seconds.");
+		} catch (OperationCanceledException ex) {
+			abandoned = new OperationCanceledException(ex.Message, ex, cancellationToken);
+		}
+		established.TrySetException(abandoned);
+		await established.Task.ConfigureAwait(false);
+	}
+
 	/// <inheritdoc cref="IStreamStoreConnection"/>
 	public void DeleteStream(string stream, long expectedVersion, UserCredentialsRD? credentials = null) {
 		RejectPerCallCredentials(credentials);
@@ -645,6 +896,29 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc {
 		} catch (KurrentDB.Client.WrongExpectedVersionException ex) {
 			throw new WrongExpectedVersionExceptionRD(stream, (int)ex.ActualStreamState.ToInt64(), (int)expectedVersion,
 				ex);
+		}
+	}
+
+	/// <inheritdoc/>
+	public Task DeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
+		DeleteAsync(stream, expectedVersion, cancellationToken, (state, token) =>
+			_client.DeleteAsync(stream, state, cancellationToken: token));
+
+	/// <inheritdoc/>
+	public Task HardDeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
+		DeleteAsync(stream, expectedVersion, cancellationToken, (state, token) =>
+			_client.TombstoneAsync(stream, state, cancellationToken: token));
+
+	private static async Task DeleteAsync(string stream, long expectedVersion, CancellationToken cancellationToken,
+		Func<StreamState, CancellationToken, Task> delete) {
+		cancellationToken.ThrowIfCancellationRequested();
+		try {
+			await delete(ToStreamState(expectedVersion), cancellationToken).ConfigureAwait(false);
+		} catch (KurrentDB.Client.WrongExpectedVersionException ex) {
+			throw new WrongExpectedVersionExceptionRD(stream, (int)ex.ActualStreamState.ToInt64(), (int)expectedVersion,
+				ex);
+		} catch (Exception ex) when (IsCancellation(ex, cancellationToken)) {
+			throw new OperationCanceledException(ex.Message, ex, cancellationToken);
 		}
 	}
 
@@ -703,7 +977,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc {
 		new((ulong)position.CommitPosition, (ulong)position.PreparePosition);
 
 	private static StreamState ToStreamState(long expectedVersion) {
-		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -3);
+		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -2);
 
 		return expectedVersion switch {
 			-2 => StreamState.Any,
