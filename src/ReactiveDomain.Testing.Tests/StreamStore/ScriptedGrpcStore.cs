@@ -39,8 +39,10 @@ internal sealed class ScriptedGrpcStore : HttpMessageHandler {
 	/// <summary>Whether the store advertises batched appends, which the client then uses for every append.</summary>
 	public bool SupportsBatchAppend { get; init; }
 
-	public GrpcConnectionWrapper Connect() =>
-		new("scripted", new Uri("esdb://127.0.0.1:2113?tls=false"), createHttpMessageHandler: () => this);
+	public GrpcConnectionWrapper Connect(TimeSpan? readTimeout = null) =>
+		new("scripted", new Uri("esdb://127.0.0.1:2113?tls=false"), createHttpMessageHandler: () => this) {
+			ReadTimeout = readTimeout ?? TimeSpan.FromSeconds(30)
+		};
 
 	protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
 		var method = request.RequestUri!.Segments[^1];
