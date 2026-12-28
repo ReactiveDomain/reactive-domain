@@ -14,13 +14,16 @@ dotnet format src/ReactiveDomain.sln --verify-no-changes --no-restore
 All three are CI gates. The format check is the one most easily forgotten and it fails the build
 like any other.
 
-Libraries and tests multi-target `net8.0;net10.0` (`src/Directory.Build.props`). Both must pass — see
-`CONTRIBUTING.md`. **Install both SDKs.** With only .NET 10 present, `dotnet test` silently runs
-net10.0 alone and reports green; the net8.0 half fails as `Testhost process ... exited with error:
+Libraries and tests multi-target `net10.0;net11.0` (`src/Directory.Build.props`). Both must pass — see
+`CONTRIBUTING.md`. **Install both SDKs.** With only one present, `dotnet test` silently runs
+that framework alone and reports green; the other half fails as `Testhost process ... exited with error:
 You must install or update .NET to run this application` only if you ask for it by name. Check
 `dotnet --list-sdks` before trusting a green run.
 
-To run one framework, narrow the list: `-p:LibTargetFrameworks=net8.0 -p:TestTargetFrameworks=net8.0`,
+The net11.0 build compiles with `runtime-async=on` and the net10.0 build does not, so an async
+method ships in both lowerings; a perf claim about one says nothing about the other — measure each.
+
+To run one framework, narrow the list: `-p:LibTargetFrameworks=net10.0 -p:TestTargetFrameworks=net10.0`,
 which is what CI does per job. **Not `-f`** — on a solution that imposes the framework on every
 project in it, and `ReactiveDomain.Analyzers` is `netstandard2.0`, so the build fails there with
 `NETSDK1005` before any test runs.

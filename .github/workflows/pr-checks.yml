@@ -48,7 +48,7 @@ jobs:
 
     strategy:
       matrix:
-        dotnet-version: [ '8.0', '10.0' ]
+        dotnet-version: [ '10.0', '11.0' ]
         os: [windows-latest, ubuntu-latest]              
              
     runs-on: ${{ matrix.os }}       
@@ -145,8 +145,8 @@ jobs:
       uses: actions/setup-dotnet@v4
       with:
         dotnet-version: |
-          8.0
           10.0
+          11.0
 
     - name: Pack
       working-directory: src
