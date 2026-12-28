@@ -22,18 +22,21 @@ public interface IListenerAsync : IListener {
 	/// <paramref name="waitUntilLive"/> once everything already in the stream has been delivered. Delivery can
 	/// begin before it completes.</para>
 	/// <para>A subscription the store drops is resumed after the last event delivered;
-	/// <see cref="IListener.SubscriptionLost"/> faults if it cannot be. A start that throws leaves the listener
-	/// ready to be started again.</para>
+	/// <see cref="IListener.SubscriptionLost"/> faults if it cannot be.</para>
+	/// <para>A start that throws before the store confirms the subscription leaves the listener ready to be
+	/// started again. A throw from the wait for live leaves it started: cancelling ends only the wait, and a
+	/// subscription lost while waiting is reported here as it is by <see cref="IListener.SubscriptionLost"/>.</para>
 	/// </remarks>
 	/// <param name="stream">The exact stream name.</param>
 	/// <param name="checkpoint">The number of the last event already handled, or null to start from the stream's first.</param>
 	/// <param name="waitUntilLive">Whether to complete only when the listener has caught up with the stream.</param>
 	/// <param name="validateStream">Whether the stream must already exist.</param>
-	/// <param name="cancellationToken">Abandons the start. Once started it has no effect; dispose the listener.</param>
+	/// <param name="cancellationToken">Abandons the start, or once the store has confirmed the subscription only the wait for live. To stop a started listener, dispose it.</param>
 	/// <exception cref="ArgumentException"><paramref name="validateStream"/> was set and the stream does not exist.</exception>
 	/// <exception cref="InvalidOperationException">The listener was already started, or the store refused the subscription.</exception>
 	/// <exception cref="NotSupportedException">The listener's connection can only block.</exception>
 	/// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled, or the listener was disposed.</exception>
+	/// <exception cref="SubscriptionDroppedException">The subscription was lost while waiting for live.</exception>
 	Task StartAsync(string stream, long? checkpoint = null, bool waitUntilLive = false, bool validateStream = false, CancellationToken cancellationToken = default);
 
 	/// <summary>Starts listening on one aggregate's stream.</summary>
@@ -43,7 +46,7 @@ public interface IListenerAsync : IListener {
 	/// <param name="checkpoint">The number of the last event already handled, or null to start from the stream's first.</param>
 	/// <param name="waitUntilLive">Whether to complete only when the listener has caught up with the stream.</param>
 	/// <param name="validateStream">Whether the stream must already exist.</param>
-	/// <param name="cancellationToken">Abandons the start. Once started it has no effect; dispose the listener.</param>
+	/// <param name="cancellationToken">Abandons the start, or once the store has confirmed the subscription only the wait for live. To stop a started listener, dispose it.</param>
 	Task StartAsync<TAggregate>(Guid id, long? checkpoint = null, bool waitUntilLive = false, bool validateStream = false, CancellationToken cancellationToken = default) where TAggregate : class, IEventSource;
 
 	/// <summary>Starts listening on the category stream of <typeparamref name="TAggregate"/>.</summary>
@@ -52,6 +55,6 @@ public interface IListenerAsync : IListener {
 	/// <param name="checkpoint">The number of the last event already handled, or null to start from the stream's first.</param>
 	/// <param name="waitUntilLive">Whether to complete only when the listener has caught up with the stream.</param>
 	/// <param name="validateStream">Whether the stream must already exist.</param>
-	/// <param name="cancellationToken">Abandons the start. Once started it has no effect; dispose the listener.</param>
+	/// <param name="cancellationToken">Abandons the start, or once the store has confirmed the subscription only the wait for live. To stop a started listener, dispose it.</param>
 	Task StartAsync<TAggregate>(long? checkpoint = null, bool waitUntilLive = false, bool validateStream = false, CancellationToken cancellationToken = default) where TAggregate : class, IEventSource;
 }

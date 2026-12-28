@@ -153,6 +153,24 @@ public sealed class when_starting_without_blocking : IDisposable {
 	}
 
 	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task a_stream_whose_start_failed_can_be_started_again(bool theRead) {
+		Append(0, 2);
+		Func<string, CancellationToken, Task> fail = (_, _) => throw new IOException("down");
+		if (theRead) { _conn.BeforeRead = fail; } else { _conn.BeforeSubscribe = fail; }
+		var model = Track(new Model(_configured));
+		model.StartAsync(_stream);
+		await Assert.ThrowsAsync<IOException>(() => Soon(model.IsLive));
+		_conn.BeforeRead = _conn.BeforeSubscribe = null;
+
+		model.StartAsync(_stream);
+
+		Becomes(() => model.Seen.Count >= (theRead ? 2 : 4));
+		Assert.Equal(theRead ? [0, 1] : [0, 1, 0, 1], model.Seen);
+	}
+
+	[Theory]
 	[InlineData(true, true)]
 	[InlineData(true, false)]
 	[InlineData(false, true)]
@@ -398,6 +416,69 @@ public sealed class when_starting_without_blocking : IDisposable {
 
 		Append(0, 1);
 		await Soon(listener.StartAsync(_stream, validateStream: true));
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task cancelling_the_wait_for_live_leaves_the_listener_started(bool queued) {
+		Append(0, 3);
+		var held = Signal();
+		var release = Signal();
+		var listener = NewListener(queued, out var delivered);
+		listener.Pace = _ => {
+			held.TrySetResult();
+			return release.Task;
+		};
+		using var cancel = new CancellationTokenSource();
+		var starting = listener.StartAsync(_stream, waitUntilLive: true, cancellationToken: cancel.Token);
+		await Soon(held.Task);
+
+		await cancel.CancelAsync();
+
+		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Soon(starting));
+		await Assert.ThrowsAsync<InvalidOperationException>(() => listener.StartAsync(_stream));
+		release.SetResult();
+		Becomes(() => delivered.Contains("live"));
+		Assert.Equal([0, 1, 2, "live"], delivered);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task a_store_that_drops_every_subscription_it_confirms_is_given_up_on(bool queued) {
+		var listener = NewListener(queued, out _);
+		await Soon(listener.StartAsync(_stream, waitUntilLive: true));
+
+		_store.ImmediateDropsOnSubscribe = 10;
+		_store.DropSubscriptions();
+
+		await Assert.ThrowsAsync<SubscriptionDroppedException>(() => Soon(listener.SubscriptionLost));
+		Assert.Equal(4, _conn.Subscribes);
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task a_queued_listener_whose_start_threw_can_be_started_either_way(bool awaitedFirst) {
+		var listener = Track(new QueuedStreamListener("listener", _store, _namer, _serializer));
+		var seen = new ConcurrentQueue<int>();
+		listener.EventStream.Subscribe(new AdHocHandler<Numbered>(e => seen.Enqueue(e.Number)));
+
+		if (awaitedFirst) {
+			await Assert.ThrowsAsync<ArgumentException>(() => listener.StartAsync(_stream, validateStream: true));
+		} else {
+			Assert.Throws<ArgumentException>(() => listener.Start(_stream, validateStream: true));
+		}
+		Append(0, 2);
+		if (awaitedFirst) {
+			listener.Start(_stream, validateStream: true);
+		} else {
+			await Soon(listener.StartAsync(_stream, validateStream: true));
+		}
+
+		Becomes(() => seen.Count == 2);
+		Assert.Equal([0, 1], seen);
 	}
 
 	[Fact]

@@ -332,7 +332,7 @@ public class StreamListener : IListenerAsync {
 	/// <param name="checkpoint">The number of the last event already handled, or null to start from the stream's first.</param>
 	/// <param name="waitUntilLive">Whether to complete only when the listener has caught up with the stream.</param>
 	/// <param name="validateStream">Whether the stream must already exist.</param>
-	/// <param name="cancellationToken">Abandons the start. Once started it has no effect; dispose the listener.</param>
+	/// <param name="cancellationToken">Abandons the start, or once the store has confirmed the subscription only the wait for live. To stop a started listener, dispose it.</param>
 	public Task StartAsync(Type tMessage, long? checkpoint = null, bool waitUntilLive = false,
 		bool validateStream = false, CancellationToken cancellationToken = default) {
 		if (!tMessage.IsSubclassOf(typeof(Event))) {
@@ -384,6 +384,7 @@ public class StreamListener : IListenerAsync {
 		_ = KeepSubscribed(connection, dropped);
 
 		if (waitUntilLive) {
+			// Only the wait is cancelled here: the listener is started, as after a blocking Start whose wait is cancelled.
 			// The subscription can be lost first, which faults SubscriptionLost, or the listener disposed, which cancels it.
 			var settled = await Task.WhenAny(_liveDelivered.Task, SubscriptionLost).WaitAsync(cancellationToken)
 				.ConfigureAwait(false);
@@ -400,6 +401,8 @@ public class StreamListener : IListenerAsync {
 		// Each subscription ends through a source of its own, so the end of one that has been replaced is
 		// never taken for the end of its replacement.
 		var dropped = new TaskCompletionSource<Drop>(TaskCreationOptions.RunContinuationsAsynchronously);
+		const int caughtUp = 1, confirmed = 2;
+		var reached = 0;
 		var next = await connection.SubscribeToStreamFromAsync(
 			stream,
 			lastCheckpoint,
@@ -412,6 +415,7 @@ public class StreamListener : IListenerAsync {
 			(reason, error) => dropped.TrySetResult(new Drop(reason, error)),
 			cancellationToken).ConfigureAwait(false);
 		Interlocked.Exchange(ref _subscription, next);
+		Reached(confirmed);
 		if (_stopped)
 			StopSubscription();
 		return dropped.Task;
@@ -426,7 +430,15 @@ public class StreamListener : IListenerAsync {
 				_liveProcessingStarted?.Invoke(Unit.Default);
 			}
 			// Last, like an event's: a live signal that cannot be delivered is no progress.
-			_progressed = true;
+			Reached(caughtUp);
+		}
+
+		// Catching up is progress only on a subscription that outlived its own subscribe: a store that has
+		// lost its connection confirms each one, reports it caught up and drops it, and that must spend the
+		// reconnect budget. The two arrive in either order, on different threads.
+		void Reached(int step) {
+			if ((Interlocked.Or(ref reached, step) | step) == (caughtUp | confirmed) && !dropped.Task.IsCompleted)
+				_progressed = true;
 		}
 	}
 
