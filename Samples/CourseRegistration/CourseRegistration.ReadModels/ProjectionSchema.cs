@@ -3,7 +3,7 @@ using Npgsql;
 
 namespace CourseRegistration.ReadModels;
 
-/// <summary>The read-side tables. Idempotent: safe to run on every start.</summary>
+/// <summary>The read-side tables. Idempotent: safe to run on every start, by several instances at once.</summary>
 /// <remarks>
 /// The tables are created in their first shape and every later change is a step after that, so a new
 /// database and an upgraded one end up identical. A change a backfill cannot express (a column computed
@@ -132,6 +132,11 @@ public static class ProjectionSchema {
 	/// <summary>Creates any table or index that does not exist yet.</summary>
 	public static void Create(NpgsqlDataSource dataSource) {
 		using var connection = dataSource.OpenConnection();
-		connection.Execute(Sql);
+		using var transaction = connection.BeginTransaction();
+		// IF NOT EXISTS does not cover a concurrent creator: both see no table and one fails on the
+		// catalog's unique index. The lock lets one instance through at a time.
+		connection.Execute("SELECT pg_advisory_xact_lock(hashtext('course_registration.schema'))", transaction: transaction);
+		connection.Execute(Sql, transaction: transaction);
+		transaction.Commit();
 	}
 }

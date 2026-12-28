@@ -211,6 +211,7 @@ public sealed class when_registering_for_courses : IDisposable {
 		var chem = _h.Offer();
 		var schedule = _h.Open();
 		_h.Send(new RequestCourse(schedule, chem));
+		_h.Settle(); // enrolled first, or the drop finds nothing to drop
 		_h.Send(new DropCourse(schedule, chem));
 		_h.Settle();
 		var counting = new DroppingBus();
@@ -257,6 +258,30 @@ public sealed class when_registering_for_courses : IDisposable {
 		Assert.Equal([chem], _h.Schedule(schedule).Sections);
 		Assert.Equal(0, _h.Section(bio).SeatsHeld);
 		Assert.Single(Events<CourseAddRejected>(_h.Connection.StreamNamer.GenerateForAggregate(typeof(TermScheduleAgg), schedule)));
+	}
+
+	/// <summary>
+	/// A resent release can arrive after its seat was given back and the student registered again. Taken
+	/// for the new seat, it would leave the student enrolled in a section that no longer counts them.
+	/// </summary>
+	[Fact]
+	public void a_release_delivered_again_after_the_student_returns_keeps_the_new_seat() {
+		var chem = _h.Offer(capacity: 1);
+		var schedule = _h.Open();
+		var recording = new RecordingBus(_h.Bus);
+		_h.StartProcess(recording);
+		_h.Send(new RequestCourse(schedule, chem));
+		_h.Settle();
+		_h.Send(new DropCourse(schedule, chem));
+		_h.Settle();
+		_h.Send(new RequestCourse(schedule, chem));
+		_h.Settle();
+
+		var release = recording.Sent.OfType<ReleaseSeat>().First();
+		_h.Send(new ReleaseSeat(release.SectionId, release.ScheduleId, release.ReservationId));
+
+		Assert.Equal([chem], _h.Schedule(schedule).Sections);
+		Assert.Equal(1, _h.Section(chem).SeatsHeld);
 	}
 
 	[Fact]
@@ -317,6 +342,30 @@ public sealed class when_registering_for_courses : IDisposable {
 
 		public bool TrySendAsync(ICommand command, TimeSpan? responseTimeout = null, TimeSpan? ackTimeout = null) =>
 			Interlocked.Increment(ref _sent) <= losses || inner.TrySendAsync(command, responseTimeout, ackTimeout);
+	}
+
+	/// <summary>Passes every command through and remembers it.</summary>
+	private sealed class RecordingBus(ICommandPublisher inner) : ICommandPublisher {
+		private readonly List<ICommand> _sent = [];
+
+		public IReadOnlyList<ICommand> Sent {
+			get {
+				lock (_sent)
+					return _sent.ToList();
+			}
+		}
+
+		public void Send(ICommand command, string? exceptionMsg = null, TimeSpan? responseTimeout = null, TimeSpan? ackTimeout = null) =>
+			inner.Send(command, exceptionMsg, responseTimeout, ackTimeout);
+
+		public bool TrySend(ICommand command, out CommandResponse response, TimeSpan? responseTimeout = null, TimeSpan? ackTimeout = null) =>
+			inner.TrySend(command, out response, responseTimeout, ackTimeout);
+
+		public bool TrySendAsync(ICommand command, TimeSpan? responseTimeout = null, TimeSpan? ackTimeout = null) {
+			lock (_sent)
+				_sent.Add(command);
+			return inner.TrySendAsync(command, responseTimeout, ackTimeout);
+		}
 	}
 
 	/// <summary>Blocks until the gate opens.</summary>

@@ -13,7 +13,8 @@ public static class ProjectionStartup {
 	/// <summary>Starts every projection in dependency order. Completes once all are live.</summary>
 	/// <exception cref="InvalidOperationException">
 	/// Two projections own one table, a table read has no owner among <paramref name="projections"/>, or
-	/// the reads form a cycle. Thrown before anything starts.
+	/// the reads form a cycle. Thrown before anything starts. The returned task faults with one when an
+	/// owner stopped while catching up: its table is partial, so its readers are not started.
 	/// </exception>
 	public static Task StartAllAsync(IReadOnlyList<ProjectionRM> projections) {
 		var owners = Owners(projections);
@@ -24,8 +25,8 @@ public static class ProjectionStartup {
 		Task Start(ProjectionRM projection) {
 			if (started.TryGetValue(projection, out var task))
 				return task;
-			var waitFor = dependencies[projection].Select(Start).ToArray();
-			task = StartAfter(waitFor, projection);
+			var waitFor = dependencies[projection];
+			task = StartAfter(waitFor, waitFor.Select(Start).ToArray(), projection);
 			started[projection] = task;
 			return task;
 		}
@@ -47,8 +48,11 @@ public static class ProjectionStartup {
 		return owners;
 	}
 
-	private static async Task StartAfter(Task[] owners, ProjectionRM projection) {
-		await Task.WhenAll(owners).ConfigureAwait(false);
+	private static async Task StartAfter(IReadOnlyList<ProjectionRM> owners, Task[] ownersLive, ProjectionRM projection) {
+		await Task.WhenAll(ownersLive).ConfigureAwait(false);
+		// A stopped projection still goes live, over a table missing everything it did not apply.
+		if (owners.FirstOrDefault(o => o.Fault is not null) is { } stopped)
+			throw new InvalidOperationException($"{projection.Name} was not started: {stopped.Name}, whose table it reads, stopped.", stopped.Fault);
 		await projection.StartAsync().ConfigureAwait(false);
 	}
 

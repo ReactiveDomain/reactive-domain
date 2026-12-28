@@ -54,6 +54,7 @@ public sealed record CourseAdded(
 public sealed record CourseSwapped(
 	Guid ScheduleId,
 	Guid DroppedSectionId,
+	Guid DroppedReservationId,
 	Guid AddedSectionId,
 	Guid ReservationId,
 	string CourseCode,
@@ -72,7 +73,7 @@ public enum AddRejection {
 /// <summary>The schedule turned down a seat the section had already reserved; the seat must be released.</summary>
 public sealed record CourseAddRejected(Guid ScheduleId, Guid SectionId, Guid ReservationId, AddRejection Reason) : Event;
 
-public sealed record CourseDropped(Guid ScheduleId, Guid SectionId) : Event;
+public sealed record CourseDropped(Guid ScheduleId, Guid SectionId, Guid ReservationId) : Event;
 
 /// <summary>The section was cancelled; its seat is already gone, so nothing is released.</summary>
 public sealed record CourseCancelled(Guid ScheduleId, Guid SectionId) : Event;
@@ -126,6 +127,10 @@ public sealed record SwapReservedCourse(
 	int Credits,
 	Meeting[] Meetings) : Command;
 
-public sealed record ReleaseSeat(Guid SectionId, Guid ScheduleId) : Command;
+/// <summary>
+/// Gives back the seat held under <see cref="ReservationId"/>. A copy delivered late, after the schedule
+/// has reserved again, names the old reservation and so leaves the new seat alone.
+/// </summary>
+public sealed record ReleaseSeat(Guid SectionId, Guid ScheduleId, Guid ReservationId) : Command;
 
 public sealed record RemoveCancelledCourse(Guid ScheduleId, Guid SectionId) : Command;

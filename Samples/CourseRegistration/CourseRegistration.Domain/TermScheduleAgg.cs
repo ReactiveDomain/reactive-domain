@@ -42,7 +42,7 @@ public sealed class TermScheduleAgg : AggregateRoot {
 	public TermScheduleAgg(Guid id, Guid studentId, string term, int maxCredits, ICorrelatedMessage source) : this() {
 		Ensure.NotEmptyGuid(id, nameof(id));
 		Ensure.NotEmptyGuid(studentId, nameof(studentId));
-		term = Text.Required(term, nameof(term));
+		term = Text.Term(term, nameof(term));
 		Ensure.Positive(maxCredits, nameof(maxCredits));
 		Source = source;
 		Raise(new TermScheduleOpened(id, studentId, term, maxCredits));
@@ -67,7 +67,7 @@ public sealed class TermScheduleAgg : AggregateRoot {
 		// a second rejection (the process manager counts answers) or re-add a course dropped since.
 		if (_answered.Contains(reservationId) || _entries.ContainsKey(sectionId))
 			return;
-		var entry = new Entry(courseCode, credits, meetings);
+		var entry = new Entry(reservationId, courseCode, credits, meetings);
 		if (Check(term, entry, replacing: null) is { } reason) {
 			Raise(new CourseAddRejected(Id, sectionId, reservationId, reason));
 			return;
@@ -91,7 +91,7 @@ public sealed class TermScheduleAgg : AggregateRoot {
 			return;
 		if (_entries.ContainsKey(addSectionId) && !_entries.ContainsKey(dropSectionId))
 			return;
-		var entry = new Entry(courseCode, credits, meetings);
+		var entry = new Entry(reservationId, courseCode, credits, meetings);
 		var reason = _entries.ContainsKey(dropSectionId)
 			? Check(term, entry, replacing: dropSectionId)
 			: IsClosed ? AddRejection.AddDropClosed : AddRejection.NotEnrolledInDroppedSection;
@@ -99,18 +99,18 @@ public sealed class TermScheduleAgg : AggregateRoot {
 			Raise(new CourseAddRejected(Id, addSectionId, reservationId, reason.Value));
 			return;
 		}
-		Raise(new CourseSwapped(Id, dropSectionId, addSectionId, reservationId, courseCode, credits, meetings));
+		Raise(new CourseSwapped(Id, dropSectionId, _entries[dropSectionId].ReservationId, addSectionId, reservationId, courseCode, credits, meetings));
 	}
 
 	/// <summary>Drops a section the student is enrolled in.</summary>
 	/// <remarks>Idempotent: a section not on the schedule raises nothing.</remarks>
 	/// <exception cref="InvalidOperationException">Add/drop has closed.</exception>
 	public void Drop(Guid sectionId) {
-		if (!_entries.ContainsKey(sectionId))
+		if (!_entries.TryGetValue(sectionId, out var entry))
 			return;
 		if (IsClosed)
 			throw new InvalidOperationException("Add/drop has closed for this schedule.");
-		Raise(new CourseDropped(Id, sectionId));
+		Raise(new CourseDropped(Id, sectionId, entry.ReservationId));
 	}
 
 	/// <summary>Takes a cancelled section off the schedule, whether or not add/drop is open.</summary>
@@ -150,15 +150,15 @@ public sealed class TermScheduleAgg : AggregateRoot {
 	}
 
 	private void Apply(CourseAdded e) {
-		_entries[e.SectionId] = new Entry(e.CourseCode, e.Credits, e.Meetings);
+		_entries[e.SectionId] = new Entry(e.ReservationId, e.CourseCode, e.Credits, e.Meetings);
 		_answered.Add(e.ReservationId);
 	}
 
 	private void Apply(CourseSwapped e) {
 		_entries.Remove(e.DroppedSectionId);
-		_entries[e.AddedSectionId] = new Entry(e.CourseCode, e.Credits, e.Meetings);
+		_entries[e.AddedSectionId] = new Entry(e.ReservationId, e.CourseCode, e.Credits, e.Meetings);
 		_answered.Add(e.ReservationId);
 	}
 
-	private sealed record Entry(string CourseCode, int Credits, Meeting[] Meetings);
+	private sealed record Entry(Guid ReservationId, string CourseCode, int Credits, Meeting[] Meetings);
 }

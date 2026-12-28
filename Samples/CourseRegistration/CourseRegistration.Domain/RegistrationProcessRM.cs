@@ -126,7 +126,7 @@ public sealed class RegistrationProcessRM :
 			if (AwaitingSchedule(slot))
 				SendAdd(slot);
 			if (AwaitingRelease(slot))
-				Send(slot, source, new ReleaseSeat(slot.SectionId, slot.ScheduleId));
+				Send(slot, source, new ReleaseSeat(slot.SectionId, slot.ScheduleId, slot.LastGivenUp));
 			if (AwaitingRemoval(slot))
 				Send(slot, source, new RemoveCancelledCourse(slot.ScheduleId, slot.SectionId));
 		}
@@ -160,17 +160,17 @@ public sealed class RegistrationProcessRM :
 	void IHandle<CourseAdded>.Handle(CourseAdded e) => Enrolled(At(e.SectionId, e.ScheduleId), e);
 
 	void IHandle<CourseSwapped>.Handle(CourseSwapped e) {
-		GaveUp(At(e.DroppedSectionId, e.ScheduleId), e, enrolled: false);
+		GaveUp(At(e.DroppedSectionId, e.ScheduleId), e, e.DroppedReservationId, enrolled: false);
 		Enrolled(At(e.AddedSectionId, e.ScheduleId), e);
 	}
 
 	void IHandle<CourseAddRejected>.Handle(CourseAddRejected e) {
 		var slot = At(e.SectionId, e.ScheduleId);
 		slot.Answered++;
-		GaveUp(slot, e, enrolled: slot.Enrolled);
+		GaveUp(slot, e, e.ReservationId, enrolled: slot.Enrolled);
 	}
 
-	void IHandle<CourseDropped>.Handle(CourseDropped e) => GaveUp(At(e.SectionId, e.ScheduleId), e, enrolled: false);
+	void IHandle<CourseDropped>.Handle(CourseDropped e) => GaveUp(At(e.SectionId, e.ScheduleId), e, e.ReservationId, enrolled: false);
 
 	void IHandle<CourseCancelled>.Handle(CourseCancelled e) {
 		var slot = At(e.SectionId, e.ScheduleId);
@@ -186,11 +186,12 @@ public sealed class RegistrationProcessRM :
 			Send(slot, cause, new RemoveCancelledCourse(slot.ScheduleId, slot.SectionId));
 	}
 
-	private void GaveUp(Slot slot, ICorrelatedMessage cause, bool enrolled) {
+	private void GaveUp(Slot slot, ICorrelatedMessage cause, Guid reservationId, bool enrolled) {
 		slot.Enrolled = enrolled;
+		slot.LastGivenUp = reservationId;
 		slot.ReleasesAsked++;
 		if (AwaitingRelease(slot))
-			Send(slot, cause, new ReleaseSeat(slot.SectionId, slot.ScheduleId));
+			Send(slot, cause, new ReleaseSeat(slot.SectionId, slot.ScheduleId, slot.LastGivenUp));
 		Forget(slot);
 	}
 
@@ -253,6 +254,8 @@ public sealed class RegistrationProcessRM :
 		public int Released { get; set; }
 		public bool Enrolled { get; set; }
 		public SeatReserved? LastReservation { get; set; }
+		// A section reserves again only once the seat before is released, so only the latest can be awaiting release.
+		public Guid LastGivenUp { get; set; }
 		public DateTime SentAt { get; set; }
 	}
 }

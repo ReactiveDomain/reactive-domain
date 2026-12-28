@@ -18,7 +18,7 @@ namespace CourseRegistration.Domain;
 public sealed class SectionAgg : AggregateRoot {
 	private static readonly NameBasedGuidGenerator Ids = new(new Guid("6f1d2c1e-8a43-4f0e-9b57-2a8f3c9d4e10"));
 
-	private readonly HashSet<Guid> _holders = [];
+	private readonly Dictionary<Guid, Guid> _holders = []; // schedule id -> the reservation its seat is held under
 	private string _term = string.Empty;
 	private string _courseCode = string.Empty;
 	private int _credits;
@@ -38,7 +38,7 @@ public sealed class SectionAgg : AggregateRoot {
 	/// <summary>The id of the section with this catalog name, ignoring case and surrounding space.</summary>
 	public static Guid IdFor(string term, string courseCode, int sectionNumber) =>
 		Ids.Create(Encoding.UTF8.GetBytes(
-			$"{Text.Required(term, nameof(term)).ToUpperInvariant()}|{Text.Required(courseCode, nameof(courseCode)).ToUpperInvariant()}|{sectionNumber}"));
+			$"{Text.Term(term, nameof(term))}|{Text.Required(courseCode, nameof(courseCode)).ToUpperInvariant()}|{sectionNumber}"));
 
 	/// <summary>Offers a new section, with the id <see cref="IdFor"/> gives its catalog name.</summary>
 	public SectionAgg(
@@ -50,7 +50,7 @@ public sealed class SectionAgg : AggregateRoot {
 		int capacity,
 		Meeting[] meetings,
 		ICorrelatedMessage source) : this() {
-		term = Text.Required(term, nameof(term));
+		term = Text.Term(term, nameof(term));
 		courseCode = Text.Required(courseCode, nameof(courseCode));
 		title = Text.Required(title, nameof(title));
 		Ensure.Positive(sectionNumber, nameof(sectionNumber));
@@ -80,7 +80,7 @@ public sealed class SectionAgg : AggregateRoot {
 		Ensure.NotEmptyGuid(scheduleId, nameof(scheduleId));
 		if (_cancelled)
 			throw new InvalidOperationException("A cancelled section has no seats to reserve.");
-		if (_holders.Contains(scheduleId))
+		if (_holders.ContainsKey(scheduleId))
 			return;
 		if (_holders.Count >= Capacity) {
 			Raise(new SeatRefused(Id, scheduleId));
@@ -89,11 +89,15 @@ public sealed class SectionAgg : AggregateRoot {
 		Raise(new SeatReserved(Guid.NewGuid(), Id, scheduleId, _term, _courseCode, _credits, _meetings, replacesSectionId));
 	}
 
-	/// <summary>Gives up the seat <paramref name="scheduleId"/> holds.</summary>
-	/// <remarks>Idempotent: a schedule holding no seat raises nothing, so a repeated release is harmless.</remarks>
-	public void Release(Guid scheduleId) {
+	/// <summary>Gives up the seat <paramref name="scheduleId"/> holds under <paramref name="reservationId"/>.</summary>
+	/// <remarks>
+	/// Idempotent: a reservation that holds no seat raises nothing, so a repeated release is harmless
+	/// even after the schedule has reserved again.
+	/// </remarks>
+	public void Release(Guid scheduleId, Guid reservationId) {
 		Ensure.NotEmptyGuid(scheduleId, nameof(scheduleId));
-		if (!_holders.Contains(scheduleId))
+		Ensure.NotEmptyGuid(reservationId, nameof(reservationId));
+		if (!_holders.TryGetValue(scheduleId, out var held) || held != reservationId)
 			return;
 		Raise(new SeatReleased(Id, scheduleId));
 	}
@@ -125,7 +129,7 @@ public sealed class SectionAgg : AggregateRoot {
 	public void Cancel() {
 		if (_cancelled)
 			return;
-		Raise(new SectionCancelled(Id, _holders.ToArray()));
+		Raise(new SectionCancelled(Id, _holders.Keys.ToArray()));
 	}
 
 	private void EnsureNotCancelled() {
@@ -142,7 +146,7 @@ public sealed class SectionAgg : AggregateRoot {
 		Capacity = e.Capacity;
 	}
 
-	private void Apply(SeatReserved e) => _holders.Add(e.ScheduleId);
+	private void Apply(SeatReserved e) => _holders[e.ScheduleId] = e.ReservationId;
 
 	private void Apply(SeatReleased e) => _holders.Remove(e.ScheduleId);
 

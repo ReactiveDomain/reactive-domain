@@ -70,6 +70,17 @@ public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) {
 	}
 
 	[Fact]
+	public void a_window_given_in_a_local_offset_is_the_same_window() {
+		var claims = new JobClaims(postgres.NewDatabase());
+		var local = new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.FromHours(-5));
+
+		Assert.True(claims.TryClaim("job", local, "a", TimeSpan.FromHours(1)));
+		Assert.False(claims.TryClaim("job", local.ToUniversalTime(), "b", TimeSpan.FromHours(1)));
+		Assert.True(claims.Complete("job", local, "a"));
+		Assert.True(claims.Run("job", local)!.Completed);
+	}
+
+	[Fact]
 	public void an_unfinished_claim_is_taken_over_once_its_lease_lapses_and_a_finished_one_never() {
 		var claims = new JobClaims(postgres.NewDatabase());
 		var window = new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero);

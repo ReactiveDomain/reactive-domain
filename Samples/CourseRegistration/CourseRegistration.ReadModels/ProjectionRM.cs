@@ -17,7 +17,8 @@ namespace CourseRegistration.ReadModels;
 /// <para>Handlers change rows in memory and record them on a table's buffer; nothing is written while
 /// catching up. <see cref="BufferedReadModelBase"/> then calls <see cref="Flush"/> once at the live
 /// transition and once per event after that, with the checkpoints of exactly what was applied, and
-/// the rows and those checkpoints commit in one transaction. A restart therefore resumes after the
+/// the rows and those checkpoints commit in one transaction. An event that changes no row still saves
+/// its checkpoint, so <see cref="ProjectionFreshness"/> can tell a current projection from one behind. A restart therefore resumes after the
 /// last event whose rows were written, never before it (counting an event twice) or after it
 /// (losing one).</para>
 /// <para>A flush that throws keeps everything buffered, and the next one writes it.</para>
@@ -40,6 +41,7 @@ public abstract class ProjectionRM : BufferedReadModelBase {
 	private readonly IProjectionDb _db;
 	private readonly IStreamNameBuilder _namer;
 	private readonly GuardedStream _eventStream;
+	private readonly WriteBuffer<string, bool> _checkpointDue;
 	private readonly List<Action> _clearBuffers = [];
 	private readonly List<Action<IWriteScope>> _tableWriters = [];
 	private readonly Guid _writer = Guid.NewGuid();
@@ -58,6 +60,10 @@ public abstract class ProjectionRM : BufferedReadModelBase {
 		_db = db;
 		_namer = connection.StreamNamer;
 		_eventStream = new GuardedStream(base.EventStream, this);
+		// The base flushes only when a buffer holds something; this one does after every event.
+		_checkpointDue = CreateBuffer<string, bool>();
+		_clearBuffers.Add(_checkpointDue.Clear);
+		_eventStream.Subscribe(new AdHocHandler<Event>(_ => _checkpointDue.Upsert(name, true)));
 	}
 
 	/// <summary>Where handlers subscribe. A handler that throws stops the projection; see the class remarks.</summary>
@@ -136,7 +142,7 @@ public abstract class ProjectionRM : BufferedReadModelBase {
 			_fault = ex;
 			foreach (var clear in _clearBuffers)
 				clear();
-			Log.ErrorException(ex, "{0} lost its writer fence; it applies nothing more, and the instance that claimed it carries on.", Name);
+			Log.ErrorException(ex, "{0} lost its writer fence; it applies nothing more, and the next instance to claim it carries on.", Name);
 		}
 	}
 

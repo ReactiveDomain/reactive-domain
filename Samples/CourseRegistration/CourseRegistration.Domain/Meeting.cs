@@ -42,7 +42,10 @@ public sealed record Meeting {
 public static class Meetings {
 	/// <summary>True when both lists hold the same meetings.</summary>
 	public static bool SameAs(this IReadOnlyCollection<Meeting> first, IReadOnlyCollection<Meeting> second) =>
-		first.Count == second.Count && first.All(second.Contains);
+		Ordered(first).SequenceEqual(Ordered(second));
+
+	private static IEnumerable<Meeting> Ordered(IEnumerable<Meeting> meetings) =>
+		meetings.OrderBy(m => m.Day).ThenBy(m => m.StartMinute).ThenBy(m => m.EndMinute);
 
 	/// <summary>True when any meeting in one list overlaps any in the other.</summary>
 	public static bool ConflictsWith(this IEnumerable<Meeting> first, IReadOnlyCollection<Meeting> second) =>

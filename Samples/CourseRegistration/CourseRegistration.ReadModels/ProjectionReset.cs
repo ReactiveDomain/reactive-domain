@@ -10,8 +10,9 @@ namespace CourseRegistration.ReadModels;
 /// their next start.
 /// </summary>
 /// <remarks>
-/// <para>Run it before any projection starts. A running projection keeps its rows in memory and would
-/// write them back.</para>
+/// <para>Run it before starting the projections it resets. It also takes away their writer claims, so an
+/// instance still running them — the old side of a rolling deploy — stops at its next flush instead of
+/// writing rows and a checkpoint from memory over the emptied tables.</para>
 /// <para>Only tables a projection owns are touched. Ledgers, the command audit and job claims are not
 /// projected from events, so nothing could rebuild them.</para>
 /// </remarks>
@@ -50,11 +51,14 @@ public static class ProjectionReset {
 
 	// A projection's checkpoints are saved under its name, which by convention is its type's name.
 	private static void Empty(NpgsqlConnection connection, NpgsqlTransaction transaction, IReadOnlyCollection<Type> projections) {
+		var names = projections.Select(p => p.Name).ToArray();
+		// First, in the order a flush takes its locks: one in flight commits before the tables are emptied.
+		connection.Execute("DELETE FROM projection_writers WHERE projection = ANY(@names)", new { names }, transaction);
 		var tables = projections.SelectMany(ProjectionTables.Owned).Select(TableOf).Distinct().ToList();
 		if (tables.Count > 0)
 			connection.Execute($"TRUNCATE {string.Join(", ", tables)}", transaction: transaction);
 		connection.Execute("DELETE FROM projection_checkpoints WHERE projection = ANY(@names)",
-			new { names = projections.Select(p => p.Name).ToArray() }, transaction);
+			new { names }, transaction);
 	}
 
 	private static string TableOf(Type row) =>
