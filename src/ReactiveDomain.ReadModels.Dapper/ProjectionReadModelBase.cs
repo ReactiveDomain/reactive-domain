@@ -13,7 +13,7 @@ namespace ReactiveDomain.ReadModels;
 /// <remarks>
 /// <para>Handlers change rows in memory and record them on a table's buffer; nothing is written while
 /// catching up. <see cref="BufferedReadModelBase"/> then calls <see cref="Flush"/> once at the live
-/// transition and after each later event that recorded a change, with the checkpoints of exactly what was applied, and
+/// transition and each time its queue empties after that, with the checkpoints of exactly what was applied, and
 /// the rows and those checkpoints commit in one transaction. A restart therefore resumes after the
 /// last event whose rows were written, never before it (counting an event twice) or after it
 /// (losing one).</para>

@@ -29,8 +29,10 @@ namespace ReactiveDomain.Foundation;
 /// and retries that write on this model's queue three times, the same budget a dropped
 /// subscription uses. It does not wait for another stream event, and it does not report live over a
 /// store that is not live. A third failed retry faults <see cref="ReadModelBase.IsLive"/> with the last
-/// exception. A throw from a flush after that is logged by the queue. In both cases the buffers keep
-/// what they held before the fault. Dispose cancels a transition that is still retrying.</para>
+/// exception. A throw from a flush after that is logged and the write retried on the same budget,
+/// again without waiting for another event; when the budget is spent the rows wait for the next event,
+/// which starts a new one. In both cases the buffers keep what they held before the fault. Dispose
+/// cancels a transition that is still retrying.</para>
 /// <para><see cref="Flush"/> must finish the write before it returns. The buffers are cleared on
 /// return, and <see cref="WriteBuffer{TKey,TModel}.Upserts"/> / <see cref="WriteBuffer{TKey,TModel}.Deletes"/>
 /// are copies, so a flush that retains them still has what it wrote. An async or fire-and-forget
@@ -49,6 +51,8 @@ public abstract class BufferedReadModelBase : ReadModelBase {
 	// Guarded by ReaderLock. What the last flush carried, so a checkpoint that has moved with no row behind it is still owed.
 	private IReadOnlyList<StreamCheckpoint> _flushed = [];
 	private int _sinceFlush;
+	// Queue thread only. Retries spent on the live flush that is failing now.
+	private int _liveRetryCount;
 
 	/// <summary>
 	/// The most events a live model handles before it flushes although more are waiting. 100 by default.
@@ -144,8 +148,9 @@ public abstract class BufferedReadModelBase : ReadModelBase {
 			return;
 		if (IsLive.IsCompleted) {
 			// Otherwise left to AfterDequeue, which writes once nothing more is waiting.
+			_liveRetryCount = 0;
 			if (++_sinceFlush >= MaxEventsPerFlush)
-				FlushOwed(checkpointsAlone: true);
+				FlushLive();
 			return;
 		}
 		// A transition flush is still being retried: an event that lands the write completes it.
@@ -193,7 +198,7 @@ public abstract class BufferedReadModelBase : ReadModelBase {
 		if (!_storeLive || !NoStreamsPending || !IsLive.IsCompleted)
 			return;
 		try {
-			FlushOwed(checkpointsAlone: true);
+			FlushLive();
 		} catch (Exception ex) {
 			// The callback still runs, as it would behind any other flush that threw; the buffers keep the rows.
 			Log.ErrorException(ex, "{0} flush ahead of an OnceLive callback failed.", GetType().Name);
@@ -205,8 +210,39 @@ public abstract class BufferedReadModelBase : ReadModelBase {
 		if (!_storeLive || !NoStreamsPending || !IsLive.IsCompleted || MessageCount != 0)
 			return;
 		lock (ReaderLock) {
-			FlushOwed(checkpointsAlone: true);
+			FlushLive();
 		}
+	}
+
+	/// <summary>Writes what is owed once live. A throw queues a retry before it propagates.</summary>
+	private void FlushLive() {
+		try {
+			FlushOwed(checkpointsAlone: true);
+			_liveRetryCount = 0;
+		} catch {
+			ScheduleLiveRetry();
+			throw;
+		}
+	}
+
+	private void ScheduleLiveRetry() {
+		if (_liveRetryCount >= MaxTransitionRetries || Interlocked.CompareExchange(ref _retryQueued, 1, 0) != 0)
+			return;
+		var delay = RetryBackoffMs[Math.Min(_liveRetryCount, RetryBackoffMs.Length - 1)];
+		_liveRetryCount++;
+		// The retry message does nothing itself once live: dequeuing it is what runs AfterDequeue again.
+		if (delay == 0) {
+			EnqueueTransitionRetry();
+			return;
+		}
+		_ = Task.Run(async () => {
+			try {
+				await Task.Delay(delay).ConfigureAwait(false);
+				EnqueueTransitionRetry();
+			} catch {
+				Interlocked.Exchange(ref _retryQueued, 0);
+			}
+		});
 	}
 
 	/// <summary>Writes what is owed: pending rows, and with <paramref name="checkpointsAlone"/> also checkpoints past the last flush with no row behind them.</summary>

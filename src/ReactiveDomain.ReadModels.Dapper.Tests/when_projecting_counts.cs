@@ -74,12 +74,14 @@ public abstract class when_projecting_counts : IDisposable {
 		var rm = H.Start(new CountsRM(H.Connection, faulty));
 		var before = Saved(rm.Name);
 
-		faulty.ThrowBeforeNextCommit();
+		// Every write, not one: a write that threw is retried without waiting for another event.
+		faulty.ThrowBeforeNextCommit(int.MaxValue);
 		var thing = H.Count(by: 2);
 		Harness.Eventually(() => rm.Idle && rm.Applied(thing) == 2, "the event was not handled");
 		Assert.Equal(0, Written(thing));
 		Assert.Equal(before, Saved(rm.Name));
 
+		faulty.ThrowBeforeNextCommit(0);
 		H.Count(thing, by: 3);
 		H.CatchUp(rm);
 

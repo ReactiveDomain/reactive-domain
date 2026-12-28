@@ -208,6 +208,41 @@ public sealed class when_buffering_writes_until_live : IClassFixture<StreamStore
 	}
 
 	[Fact]
+	public async Task once_live_a_write_that_throws_is_retried_without_another_event() {
+		var stream = NewStream();
+		var rm = Track(new BufferedTestReadModel(_configured));
+		rm.StartAsync(stream);
+		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		rm.FailNextFlush = true;
+		Append(stream, new RowChanged(1, "row 1"));
+
+		AssertEx.IsOrBecomesTrue(() => rm.Flushes.Count == 1, TestTimeouts.ThrottleWaitFor);
+		Assert.Equal(2, rm.FlushAttempts);
+		Assert.Equal([1], rm.Flushes[0].Rows.Keys);
+	}
+
+	[Fact]
+	public async Task once_live_a_write_that_keeps_throwing_is_written_with_the_next_event() {
+		var stream = NewStream();
+		var rm = Track(new BufferedTestReadModel(_configured));
+		rm.StartAsync(stream);
+		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		rm.FailEveryFlush = true;
+		Append(stream, new RowChanged(1, "row 1"));
+		// The first attempt and the three retries.
+		AssertEx.IsOrBecomesTrue(() => rm.FlushAttempts == 4, TestTimeouts.ThrottleWaitFor);
+
+		rm.FailEveryFlush = false;
+		Append(stream, new RowChanged(2, "row 2"));
+
+		AssertEx.IsOrBecomesTrue(() => rm.Flushes.Count == 1, TestTimeouts.ThrottleWaitFor);
+		Assert.Equal([1, 2], rm.Flushes[0].Rows.Keys.Order());
+		Assert.Equal(1, Assert.Single(rm.Flushes[0].Checkpoints).Version);
+	}
+
+	[Fact]
 	public async Task dispose_cancels_a_transition_that_is_still_retrying() {
 		var stream = NewStream();
 		Append(stream, Rows(0, 3));
