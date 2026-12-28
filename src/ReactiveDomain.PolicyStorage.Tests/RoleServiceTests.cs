@@ -42,7 +42,7 @@ namespace ReactiveDomain.Users.Tests
                                     RoleName, 
                                     Application));
             _fixture.Dispatcher.Send(cmd);
-            _fixture.RepositoryEvents.WaitFor<RoleMsgs.RoleCreated>(TimeSpan.FromMilliseconds(100));
+            _fixture.RepositoryEvents.WaitFor<RoleMsgs.RoleCreated>(TestTimeouts.WaitFor);
             _fixture
                 .TestQueue
                 .AssertNext<RoleMsgs.CreateRole>(cmd.CorrelationId)
@@ -78,7 +78,7 @@ namespace ReactiveDomain.Users.Tests
                 ExpectedVersion.Any,
                 null,
                 _fixture.EventSerializer.Serialize(evt));
-            _fixture.RepositoryEvents.WaitFor<RoleMsgs.RoleCreated>(TimeSpan.FromMilliseconds(100));
+            _fixture.RepositoryEvents.WaitFor<RoleMsgs.RoleCreated>(TestTimeouts.WaitFor);
             _fixture.ClearQueues();
         }
 
