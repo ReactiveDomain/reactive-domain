@@ -48,6 +48,12 @@ public sealed class when_sending_commands_async : IDisposable {
 		public CommandResponse Handle(TestCommands.Throw command) => throw Thrown;
 	}
 
+	/// <summary>Throws out of the bus publish itself, unlike <see cref="ThrowingHandler"/>, whose throw the command wrapper turns into a response.</summary>
+	private sealed class ThrowingSubscriber : IHandle<TestCommands.Command1> {
+		public static readonly InvalidOperationException Thrown = new("publish threw");
+		public void Handle(TestCommands.Command1 command) => throw Thrown;
+	}
+
 	private sealed class CountingHandler : IHandleCommand<TestCommands.RemoteCancel> {
 		private long _handled;
 		public long Handled => Interlocked.Read(ref _handled);
@@ -110,6 +116,21 @@ public sealed class when_sending_commands_async : IDisposable {
 
 		var fail = Assert.IsType<Fail>(response);
 		Assert.Same(ThrowingHandler.Thrown, fail.Exception);
+	}
+
+	[Fact]
+	public async Task a_publish_that_throws_completes_the_task_with_fail_and_unregisters_the_tracker() {
+		var dispatcher = NewDispatcher(0);
+		dispatcher.Subscribe(new ThrowingSubscriber());
+		var command = new TestCommands.Command1();
+
+		var first = Assert.IsType<Fail>(await dispatcher.SendAsync(command));
+		Assert.Same(ThrowingSubscriber.Thrown, first.Exception);
+
+		// Re-sending the same command is the observable: a tracker left registered fails this send
+		// at registration, with a CommandException, before it can reach the bus.
+		var second = Assert.IsType<Fail>(await dispatcher.SendAsync(command));
+		Assert.Same(ThrowingSubscriber.Thrown, second.Exception);
 	}
 
 	[Fact]
