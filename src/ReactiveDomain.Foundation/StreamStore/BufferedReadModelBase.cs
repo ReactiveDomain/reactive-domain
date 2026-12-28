@@ -31,8 +31,9 @@ namespace ReactiveDomain.Foundation;
 /// store that is not live. A third failed retry faults <see cref="ReadModelBase.IsLive"/> with the last
 /// exception. A throw from a flush after that is logged and the write retried on the same budget,
 /// again without waiting for another event; when the budget is spent the rows wait for the next event,
-/// which starts a new one. In both cases the buffers keep what they held before the fault. Dispose
-/// cancels a transition that is still retrying.</para>
+/// which starts a new one. A throw from the flush ahead of an <see cref="ReadModelBase.OnceLive"/>
+/// callback also faults that callback's task. In every case the buffers keep what they held before
+/// the fault. Dispose cancels a transition that is still retrying.</para>
 /// <para><see cref="Flush"/> must finish the write before it returns. The buffers are cleared on
 /// return, and <see cref="WriteBuffer{TKey,TModel}.Upserts"/> / <see cref="WriteBuffer{TKey,TModel}.Deletes"/>
 /// are copies, so a flush that retains them still has what it wrote. An async or fire-and-forget
@@ -197,12 +198,9 @@ public abstract class BufferedReadModelBase : ReadModelBase {
 	internal override void BeforeLiveCallback() {
 		if (!_storeLive || !NoStreamsPending || !IsLive.IsCompleted)
 			return;
-		try {
-			FlushLive();
-		} catch (Exception ex) {
-			// The callback still runs, as it would behind any other flush that threw; the buffers keep the rows.
-			Log.ErrorException(ex, "{0} flush ahead of an OnceLive callback failed.", GetType().Name);
-		}
+		// A throw faults the waiting task: completion means written, so the fence must not close over
+		// unwritten rows. FlushLive has queued the retry that writes them.
+		FlushLive();
 	}
 
 	internal override void AfterDequeue() {
