@@ -51,7 +51,7 @@ public abstract class BufferedReadModelBase : ReadModelBase {
 	private int _sinceFlush;
 
 	/// <summary>
-	/// The most events a live model handles before it flushes although more are waiting. 500 by default.
+	/// The most events a live model handles before it flushes although more are waiting. 100 by default.
 	/// Set it in the constructor.
 	/// </summary>
 	/// <remarks>Bounds what a crash can leave unwritten, and the size of one write, on a queue that never empties.</remarks>
@@ -62,7 +62,7 @@ public abstract class BufferedReadModelBase : ReadModelBase {
 			ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, nameof(MaxEventsPerFlush));
 			field = value;
 		}
-	} = 500;
+	} = 100;
 
 	/// <inheritdoc cref="ReadModelBase(string, IConfiguredConnection)"/>
 	protected BufferedReadModelBase(string name, IConfiguredConnection connection) : base(name, connection) { }
