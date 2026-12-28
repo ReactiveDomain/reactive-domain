@@ -8,7 +8,7 @@ using Reply = ReactiveDomain.Testing.Tests.StreamStore.ScriptedGrpcStore.Reply;
 namespace ReactiveDomain.Testing.Tests.StreamStore;
 
 /// <summary>
-/// Pins <see cref="GrpcConnectionWrapper.ToRecordedEvent"/>: ProjectedEvent tagging,
+/// Pins <see cref="GrpcConnectionWrapper.ToRecordedEvent(ResolvedEvent, string?)"/>: ProjectedEvent tagging,
 /// CreatedEpoch Unix-ms, Position from OriginalPosition, null-event skip, and hard-deleted streams.
 /// </summary>
 public sealed class GrpcConnectionWrapperMappingTests {
