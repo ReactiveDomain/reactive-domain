@@ -104,6 +104,30 @@ jobs:
         TestTargetFrameworks: net${{ matrix.dotnet-version }}
       run: dotnet format ReactiveDomain.sln --verify-no-changes --no-restore
 
+  # The sample builds against the repo's own projects, so without this a library change that breaks
+  # it is found by whoever next opens the sample rather than on the PR that caused it. Ubuntu, for
+  # the Docker daemon its Postgres tests start a container through.
+  sample:
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Install .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '10.0'
+
+    - name: Build
+      working-directory: Samples/CourseRegistration
+      run: dotnet build CourseRegistration.sln -c Release
+
+    - name: Test
+      working-directory: Samples/CourseRegistration
+      run: dotnet test CourseRegistration.sln -c Release --no-build
+
   # Packaging is only exercised by a tag push, so without this a change that breaks pack is found
   # while cutting a release rather than on the PR that caused it.
   pack:

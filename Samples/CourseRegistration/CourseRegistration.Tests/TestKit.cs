@@ -118,9 +118,16 @@ internal sealed class Harness : IDisposable {
 
 	private bool CaughtUp(ReadModelBase model) {
 		var delivered = model.GetCheckpoint().ToDictionary(c => c.StreamName, c => c.Version ?? -1);
+		if (!delivered.All(c => c.Value == LastEventIn(c.Key)))
+			return false;
 		// Delivered means queued, not applied, and Idle can still read true with work queued. The callback
-		// runs behind everything delivered, so once it has, all of it is applied and flushed.
-		return delivered.All(c => c.Value == LastEventIn(c.Key)) && model.OnceLive(() => { }).Wait(TestTimeouts.ThrottleWaitFor);
+		// runs behind everything delivered, so once it has, all of it is applied and flushed. A fence whose
+		// flush threw faults instead of completing: not caught up yet, so the caller's wait polls again.
+		try {
+			return model.OnceLive(() => { }).Wait(TestTimeouts.ThrottleWaitFor);
+		} catch (AggregateException) {
+			return false;
+		}
 	}
 
 	private long LastEventIn(string stream) {

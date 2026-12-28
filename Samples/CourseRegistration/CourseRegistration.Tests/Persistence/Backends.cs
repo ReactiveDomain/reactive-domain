@@ -75,6 +75,11 @@ internal sealed class FaultyDb(IProjectionDb inner) : IProjectionDb {
 
 	public int Commits { get; private set; }
 
+	/// <summary>How many transactions have run their work, kept or not.</summary>
+	public int Attempts => Volatile.Read(ref _attempts);
+
+	private int _attempts;
+
 	public void ThrowBeforeNextCommit(int count = 1) => Interlocked.Exchange(ref _throwsLeft, count);
 
 	public IRowStore<TKey, TRow> Rows<TKey, TRow>() where TKey : notnull where TRow : class, new() => inner.Rows<TKey, TRow>();
@@ -86,6 +91,7 @@ internal sealed class FaultyDb(IProjectionDb inner) : IProjectionDb {
 	public void InTransaction(Action<IWriteScope> work) {
 		inner.InTransaction(scope => {
 			work(scope);
+			Interlocked.Increment(ref _attempts);
 			if (Interlocked.Decrement(ref _throwsLeft) >= 0)
 				throw new InvalidOperationException("thrown before commit");
 			Interlocked.Exchange(ref _throwsLeft, 0);
