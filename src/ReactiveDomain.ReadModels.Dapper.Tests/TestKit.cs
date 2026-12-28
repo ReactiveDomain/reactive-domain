@@ -6,13 +6,17 @@ using ReactiveDomain.Testing.EventStore;
 
 namespace ReactiveDomain.ReadModels.Tests;
 
-/// <summary>The one event the test domain has: <see cref="By"/> more for a thing.</summary>
+/// <summary><see cref="By"/> more for a thing.</summary>
 public sealed record ThingCounted(Guid ThingId, int By) : Event;
+
+/// <summary>An event no test projection subscribes to.</summary>
+public sealed record ThingNoted(Guid ThingId) : Event;
 
 /// <summary>A counter, so the tests have a category of streams to project.</summary>
 public sealed class ThingAgg : AggregateRoot {
 	private ThingAgg() {
 		Register<ThingCounted>(e => Id = e.ThingId);
+		Register<ThingNoted>(_ => { });
 	}
 
 	/// <summary>Starts a thing at <paramref name="by"/>.</summary>
@@ -23,6 +27,9 @@ public sealed class ThingAgg : AggregateRoot {
 
 	/// <summary>Counts <paramref name="by"/> more.</summary>
 	public void Count(int by) => Raise(new ThingCounted(Id, by));
+
+	/// <summary>Raises an event the projections ignore.</summary>
+	public void Note() => Raise(new ThingNoted(Id));
 }
 
 /// <summary>Projects each thing's running total into <c>thing_counts</c>.</summary>
@@ -93,6 +100,13 @@ internal sealed class Harness : IDisposable {
 			Repository.Save(new ThingAgg(id, by, Source()));
 		}
 		return id;
+	}
+
+	/// <summary>Appends an event to <paramref name="thing"/> that the projections ignore.</summary>
+	public void Note(Guid thing) {
+		var existing = Repository.GetById<ThingAgg>(thing, Source());
+		existing.Note();
+		Repository.Save(existing);
 	}
 
 	/// <summary>Waits until <paramref name="model"/> has applied every event in the category.</summary>

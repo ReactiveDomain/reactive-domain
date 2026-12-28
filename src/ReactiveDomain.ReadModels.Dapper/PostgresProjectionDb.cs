@@ -211,7 +211,7 @@ public sealed class PostgresCheckpointStore : ICheckpointStore {
 		var pending = checkpoints.Where(c => c.Version is not null).ToList();
 		if (pending.Count == 0)
 			return;
-		// One statement however many streams: the save runs on the queue thread in every per-event flush.
+		// One statement however many streams: the save runs on the queue thread in every flush.
 		s.Connection.Execute("""
 			INSERT INTO projection_checkpoints (projection, stream_name, version, saved_at)
 			SELECT @projection, stream, version, now()
