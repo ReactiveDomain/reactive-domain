@@ -1,8 +1,8 @@
 using CourseRegistration.Domain;
 using CourseRegistration.ReadModels;
-using CourseRegistration.ReadModels.Persistence;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
+using ReactiveDomain.ReadModels;
 
 namespace CourseRegistration.Tests.Persistence;
 

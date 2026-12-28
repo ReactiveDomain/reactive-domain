@@ -1,10 +1,10 @@
 using CourseRegistration.Domain;
 using CourseRegistration.ReadModels;
-using CourseRegistration.ReadModels.Persistence;
 using ReactiveDomain;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
+using ReactiveDomain.ReadModels;
 using ReactiveDomain.Testing;
 using ReactiveDomain.Testing.EventStore;
 
@@ -137,7 +137,7 @@ internal sealed class Harness : IDisposable {
 	public static void Wait(Task task) => Assert.True(task.Wait(TestTimeouts.ThrottleWaitFor), "timed out starting");
 
 	/// <summary>Starts <paramref name="model"/>, owned by the harness, and waits until it is live.</summary>
-	public T Start<T>(T model) where T : ProjectionRM {
+	public T Start<T>(T model) where T : ProjectionReadModelBase {
 		Own(model);
 		Wait(model.StartAsync());
 		return model;

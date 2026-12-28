@@ -1,7 +1,7 @@
 using CourseRegistration.Domain;
-using CourseRegistration.ReadModels.Persistence;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Messaging.Bus;
+using ReactiveDomain.ReadModels;
 
 namespace CourseRegistration.ReadModels;
 
@@ -18,7 +18,7 @@ namespace CourseRegistration.ReadModels;
 /// </remarks>
 [OwnedTables(typeof(TimetableSectionRow), typeof(ScheduleRow), typeof(TimetableEntryRow))]
 public sealed class StudentTimetableRM :
-	ProjectionRM,
+	ProjectionReadModelBase,
 	IHandle<SectionOffered>,
 	IHandle<SectionRescheduled>,
 	IHandle<TermScheduleOpened>,
@@ -40,7 +40,7 @@ public sealed class StudentTimetableRM :
 	private readonly Dictionary<Guid, HashSet<Guid>> _entriesBySection = [];
 	private readonly Dictionary<Guid, HashSet<Guid>> _entriesBySchedule = [];
 
-	/// <summary>Creates the projection; call <see cref="ProjectionRM.StartAsync"/> to run it.</summary>
+	/// <summary>Creates the projection; call <see cref="ProjectionReadModelBase.StartAsync"/> to run it.</summary>
 	public StudentTimetableRM(IConfiguredConnection connection, IProjectionDb db)
 		: base(nameof(StudentTimetableRM), connection, db) {
 		_sectionStore = db.Rows<Guid, TimetableSectionRow>();

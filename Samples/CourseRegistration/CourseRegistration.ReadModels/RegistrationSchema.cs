@@ -1,30 +1,17 @@
 using Dapper;
 using Npgsql;
+using ReactiveDomain.ReadModels;
 
 namespace CourseRegistration.ReadModels;
 
-/// <summary>The read-side tables. Idempotent: safe to run on every start, by several instances at once.</summary>
+/// <summary>The read-side tables: the sample's own, and the projections' bookkeeping from <see cref="ProjectionSchema"/>.</summary>
 /// <remarks>
-/// The tables are created in their first shape and every later change is a step after that, so a new
+/// Idempotent: safe to run on every start, by several instances at once. The tables are created in their first shape and every later change is a step after that, so a new
 /// database and an upgraded one end up identical. A change a backfill cannot express (a column computed
 /// from events no row kept) needs the projection rebuilt instead; see <see cref="ProjectionReset"/>.
 /// </remarks>
-public static class ProjectionSchema {
+public static class RegistrationSchema {
 	private const string Sql = """
-		CREATE TABLE IF NOT EXISTS projection_checkpoints (
-			projection  TEXT        NOT NULL,
-			stream_name TEXT        NOT NULL,
-			version     BIGINT      NOT NULL,
-			saved_at    TIMESTAMPTZ NOT NULL,
-			PRIMARY KEY (projection, stream_name)
-		);
-
-		CREATE TABLE IF NOT EXISTS projection_writers (
-			projection TEXT        PRIMARY KEY,
-			writer     UUID        NOT NULL,
-			claimed_at TIMESTAMPTZ NOT NULL
-		);
-
 		CREATE TABLE IF NOT EXISTS sections (
 			id             UUID    PRIMARY KEY,
 			term           TEXT    NOT NULL,
@@ -92,12 +79,6 @@ public static class ProjectionSchema {
 		  AND EXISTS (SELECT 1 FROM timetable_entries e WHERE e.schedule_id = s.schedule_id);
 		CREATE INDEX IF NOT EXISTS schedules_section_ids ON schedules USING GIN (section_ids);
 
-		-- Which reset keys have been applied; see ProjectionReset.
-		CREATE TABLE IF NOT EXISTS projection_resets (
-			reset_key TEXT        PRIMARY KEY,
-			reset_at  TIMESTAMPTZ NOT NULL
-		);
-
 		-- Not projections: written directly, and idempotent by their natural keys.
 		CREATE TABLE IF NOT EXISTS reminder_sends (
 			student_id UUID        NOT NULL,
@@ -134,8 +115,10 @@ public static class ProjectionSchema {
 		using var connection = dataSource.OpenConnection();
 		using var transaction = connection.BeginTransaction();
 		// IF NOT EXISTS does not cover a concurrent creator: both see no table and one fails on the
-		// catalog's unique index. The lock lets one instance through at a time.
+		// catalog's unique index. The lock lets one instance through at a time, and is held over
+		// ProjectionSchema.Create too: that runs on its own connection and takes no lock.
 		connection.Execute("SELECT pg_advisory_xact_lock(hashtext('course_registration.schema'))", transaction: transaction);
+		ProjectionSchema.Create(dataSource);
 		connection.Execute(Sql, transaction: transaction);
 		transaction.Commit();
 	}

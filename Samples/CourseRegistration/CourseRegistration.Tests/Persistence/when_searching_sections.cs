@@ -1,6 +1,6 @@
 using CourseRegistration.Domain;
 using CourseRegistration.ReadModels;
-using CourseRegistration.ReadModels.Persistence;
+using ReactiveDomain.ReadModels;
 
 namespace CourseRegistration.Tests.Persistence;
 
