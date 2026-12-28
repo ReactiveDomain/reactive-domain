@@ -1,4 +1,5 @@
 ﻿using System.Reactive;
+using System.Text.RegularExpressions;
 using EventStore.ClientAPI.Exceptions;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
@@ -11,6 +12,9 @@ namespace ReactiveDomain.Testing.EventStore;
 /// <remarks>
 /// <para>The asynchronous members run to completion in memory and hand back a finished task, so there is
 /// nothing to wait for and a token is honoured only if it is already cancelled when the call is made.</para>
+/// <para>An asynchronous subscription delivers on the thread that appends, before the append returns, for as
+/// long as its handler's tasks are complete when handed back. Once one is not, later events wait their turn
+/// behind it and are delivered from wherever it completes.</para>
 /// <para>As in KurrentDB, repeating an append with the same event ids at the same expected version writes
 /// nothing and returns the original result. Unlike KurrentDB, an append at
 /// <see cref="ExpectedVersion.Any"/> is never recognised as a repeat and always writes.</para>
@@ -214,6 +218,159 @@ public sealed class MockStreamStoreConnection : IStreamStoreConnection, IStreamS
 	/// <inheritdoc/>
 	public Task HardDeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
 		Complete(() => { HardDeleteStream(stream, expectedVersion); return true; }, cancellationToken);
+
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToStreamAsync(string stream,
+		Func<RecordedEvent, CancellationToken, Task> eventAppeared,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null,
+		CancellationToken cancellationToken = default) =>
+		SubscribeAsync(eventAppeared, null, subscriptionDropped, cancellationToken, delivery => {
+			lock (_readerWriterLock) {
+				long? last;
+				lock (_store) {
+					last = _store.TryGetValue(stream, out var events) ? events.Count - 1 : null;
+				}
+				return SubscribeToStreamFrom(stream, last, null, delivery.Event, null, delivery.Dropped);
+			}
+		});
+
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToStreamFromAsync(string stream, long? lastCheckpoint,
+		Func<RecordedEvent, CancellationToken, Task> eventAppeared, Action? liveProcessingStarted = null,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null,
+		CancellationToken cancellationToken = default) =>
+		SubscribeAsync(eventAppeared, liveProcessingStarted, subscriptionDropped, cancellationToken, delivery =>
+			SubscribeToStreamFrom(stream, lastCheckpoint, null, delivery.Event, _ => delivery.Live(), delivery.Dropped));
+
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToAllAsync(Func<RecordedEvent, CancellationToken, Task> eventAppeared,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, bool resolveLinkTos = true,
+		CancellationToken cancellationToken = default) =>
+		SubscribeToAllFromAsync(Position.End, eventAppeared, null, subscriptionDropped, resolveLinkTos, cancellationToken);
+
+	/// <inheritdoc/>
+	/// <remarks>Links are always delivered as the event they point to, whatever <paramref name="resolveLinkTos"/> says.</remarks>
+	public Task<IDisposable> SubscribeToAllFromAsync(Position from,
+		Func<RecordedEvent, CancellationToken, Task> eventAppeared, Action? liveProcessingStarted = null,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, bool resolveLinkTos = true,
+		CancellationToken cancellationToken = default) =>
+		SubscribeToAllFilteredAsync(from, eventAppeared, null, liveProcessingStarted, null, subscriptionDropped,
+			resolveLinkTos, cancellationToken);
+
+	/// <inheritdoc/>
+	/// <remarks>
+	/// Links are always delivered as the event they point to, whatever <paramref name="resolveLinkTos"/> says,
+	/// but a filter sees the link itself: its own stream, and the type <c>$&gt;</c>. A checkpoint is reported
+	/// for every event the filter leaves out.
+	/// </remarks>
+	public Task<IDisposable> SubscribeToAllFilteredAsync(Position from,
+		Func<RecordedEvent, CancellationToken, Task> eventAppeared, StreamStoreEventFilter? filter,
+		Action? liveProcessingStarted = null, Action<Position>? checkpointReached = null,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, bool resolveLinkTos = false,
+		CancellationToken cancellationToken = default) =>
+		SubscribeAsync(eventAppeared, liveProcessingStarted, subscriptionDropped, cancellationToken, delivery =>
+			SubscribeToAllFrom(from, recorded => {
+				if (filter is null || Matches(filter, recorded))
+					delivery.Event(recorded);
+				else
+					delivery.Checkpoint(checkpointReached, recorded.Position!.Value);
+			}, null, delivery.Live, delivery.Dropped));
+
+	private static bool Matches(StreamStoreEventFilter filter, RecordedEvent recorded) {
+		var (stream, type) = recorded is ProjectedEvent link
+			? (link.ProjectedStream, "$>")
+			: (recorded.EventStreamId, recorded.EventType);
+		return filter.Kind switch {
+			StreamStoreEventFilter.FilterKind.ExcludeSystemEvents => !type.StartsWith('$'),
+			StreamStoreEventFilter.FilterKind.EventTypePrefix => filter.Prefixes.Any(p => type.StartsWith(p, StringComparison.Ordinal)),
+			StreamStoreEventFilter.FilterKind.EventTypeRegex => Regex.IsMatch(type, filter.Regex!),
+			StreamStoreEventFilter.FilterKind.StreamPrefix => filter.Prefixes.Any(p => stream.StartsWith(p, StringComparison.Ordinal)),
+			StreamStoreEventFilter.FilterKind.StreamRegex => Regex.IsMatch(stream, filter.Regex!),
+			_ => throw new ArgumentOutOfRangeException(nameof(filter))
+		};
+	}
+
+	private static Task<IDisposable> SubscribeAsync(
+		Func<RecordedEvent, CancellationToken, Task> eventAppeared,
+		Action? liveProcessingStarted,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped,
+		CancellationToken cancellationToken,
+		Func<AwaitedDelivery, IDisposable> subscribe) {
+		ArgumentNullException.ThrowIfNull(eventAppeared);
+		return Complete<IDisposable>(() => {
+			var delivery = new AwaitedDelivery(eventAppeared, liveProcessingStarted, subscriptionDropped);
+			delivery.Attach(subscribe(delivery));
+			return delivery;
+		}, cancellationToken);
+	}
+
+	/// <summary>Turns a subscription's synchronous callbacks into awaited ones: in order, one at a time.</summary>
+	private sealed class AwaitedDelivery(
+		Func<RecordedEvent, CancellationToken, Task> eventAppeared,
+		Action? liveProcessingStarted,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped) : IDisposable {
+		private readonly CancellationTokenSource _stopping = new();
+		private readonly Queue<Func<Task>> _waiting = [];
+		private bool _delivering;
+		private int _dropped;
+		private IDisposable? _subscription;
+
+		public void Event(RecordedEvent recorded) => Post(() => eventAppeared(recorded, _stopping.Token));
+		public void Live() => PostAction(liveProcessingStarted);
+		public void Checkpoint(Action<Position>? reached, Position position) => PostAction(() => reached?.Invoke(position));
+
+		private void PostAction(Action? callback) => Post(() => {
+			callback?.Invoke();
+			return Task.CompletedTask;
+		});
+
+		private void Post(Func<Task> deliver) {
+			lock (_waiting) {
+				_waiting.Enqueue(deliver);
+				if (_delivering)
+					return;
+				_delivering = true;
+			}
+			_ = DeliverWaiting();
+		}
+
+		private async Task DeliverWaiting() {
+			while (true) {
+				Func<Task>? deliver;
+				lock (_waiting) {
+					if (_stopping.IsCancellationRequested)
+						_waiting.Clear();
+					if (!_waiting.TryDequeue(out deliver)) {
+						_delivering = false;
+						return;
+					}
+				}
+				try {
+					await deliver().ConfigureAwait(false);
+				} catch (Exception ex) {
+					Dropped(SubscriptionDropReason.SubscribingError, ex);
+				}
+			}
+		}
+
+		/// <summary>Ends the subscription, reporting why the first time only.</summary>
+		public void Dropped(SubscriptionDropReason reason, Exception? error) {
+			if (Interlocked.Exchange(ref _dropped, 1) != 0)
+				return;
+			_stopping.Cancel();
+			Volatile.Read(ref _subscription)?.Dispose();
+			subscriptionDropped?.Invoke(reason, error);
+		}
+
+		/// <summary>Takes ownership of the subscription, which may have been dropped while it was being made.</summary>
+		public void Attach(IDisposable subscription) {
+			Interlocked.Exchange(ref _subscription, subscription);
+			if (Volatile.Read(ref _dropped) != 0)
+				subscription.Dispose();
+		}
+
+		public void Dispose() => Dropped(SubscriptionDropReason.UserInitiated, null);
+	}
 
 	private static Task<T> Complete<T>(Func<T> operation, CancellationToken cancellationToken) {
 		if (cancellationToken.IsCancellationRequested)

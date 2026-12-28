@@ -15,6 +15,8 @@ public abstract class ReadModelBase :
 	private readonly List<IListener> _listeners;
 	private readonly IStreamNameBuilder _namer;
 	private readonly Func<IStreamReader> _getReader;
+	private readonly IConfiguredConnection _connection;
+	private readonly string _name;
 	private readonly InMemoryBus _bus;
 	private readonly QueuedHandler _queue;
 	public int MessageCount => _queue.MessageCount;
@@ -424,15 +426,25 @@ public abstract class ReadModelBase :
 	/// The <see cref="RunStart"/> counterpart for the task-pool overloads. Registers before queuing
 	/// the work so the registration is visible to the calling thread on return.
 	/// </summary>
-	private void RunStartAsync(Func<StreamCheckpoint?> start, CancellationToken cancelWaitToken) {
+	/// <param name="stream">The stream to start.</param>
+	/// <param name="checkpoint">The event to resume after.</param>
+	/// <param name="validateStream">Whether the stream must exist.</param>
+	/// <param name="blocking">Starts it on the calling thread, for a connection that can only block.</param>
+	/// <param name="cancelWaitToken">Abandons the start.</param>
+	private void RunStartAsync(string stream, long? checkpoint, bool validateStream, Func<StreamCheckpoint?> blocking,
+		CancellationToken cancelWaitToken) {
 		var generation = RegisterStream();
-		var readTask = Task.Run(() => {
+		var readTask = Task.Run(async () => {
 			try {
-				var read = start();
+				var read = AwaitableConnection.TryGet(_connection, _name, Handle, out var reader, out var listener)
+					? await ReadThenListen(reader, listener, stream, checkpoint, validateStream, cancelWaitToken).ConfigureAwait(false)
+					: blocking();
 				if (read is null && _disposed)
 					RetireAllStreams(null);
 				else
 					MarkReadDrained(generation, read);
+			} catch (OperationCanceledException) when (_closing || cancelWaitToken.IsCancellationRequested) {
+				RetireAllStreams(null);
 			} catch (Exception ex) {
 				RetireAllStreams(ex);
 				throw;
@@ -449,6 +461,42 @@ public abstract class ReadModelBase :
 		}, TaskContinuationOptions.ExecuteSynchronously);
 	}
 
+	private readonly CancellationTokenSource _stopping = new();
+
+	/// <summary>Reads a stream's history into the queue, then attaches the listener where the read left off.</summary>
+	/// <returns>Where the read left the stream.</returns>
+	private async Task<StreamCheckpoint?> ReadThenListen(IStreamReaderAsync reader, IListenerAsync listener,
+		string stream, long? checkpoint, bool validateStream, CancellationToken cancellationToken) {
+		var attached = false;
+		try {
+			using var abandoned = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+			using (reader) {
+				reader.PairedHandle = Handle;
+				reader.Pace = WaitForRoom;
+				await reader.ReadAsync(stream, checkpoint, cancellationToken: abandoned.Token).ConfigureAwait(false);
+			}
+			lock (_listeners) {
+				// Under the lock the pump is stopped under, so a listener is disposed there or never starts.
+				abandoned.Token.ThrowIfCancellationRequested();
+				_listeners.Add(listener);
+				attached = true;
+			}
+			// One read of the reader: version and position must come from the same event. A read that
+			// delivered nothing leaves the stream where the caller said it was, not at its beginning.
+			var read = reader.Checkpoint;
+			var position = read?.Version ?? checkpoint;
+			FeedFrom(listener, read?.Position);
+			listener.Pace = WaitForRoom;
+			await listener.StartAsync(stream, position, validateStream: validateStream, cancellationToken: abandoned.Token)
+				.ConfigureAwait(false);
+			return read ?? new StreamCheckpoint(stream, position);
+		} catch {
+			if (!attached)
+				listener.Dispose();
+			throw;
+		}
+	}
+
 	/// <summary>
 	/// Creates a read model using the provided stream store connection. Reads existing events using a
 	/// reader, then transitions to a listener for live events.
@@ -457,6 +505,8 @@ public abstract class ReadModelBase :
 	/// <param name="connection">A connection to a stream store.</param>
 	protected ReadModelBase(string name, IConfiguredConnection connection) {
 		Ensure.NotNull(connection, nameof(connection));
+		_connection = connection;
+		_name = name;
 		_namer = connection.StreamNamer;
 		_listeners = [];
 		_bus = new InMemoryBus($"{nameof(ReadModelBase)}:{name} bus", false);
@@ -483,10 +533,69 @@ public abstract class ReadModelBase :
 	private void DequeueMessage(IMessage message) {
 		var outer = _dequeuing;
 		_dequeuing = this;
+		ReleaseWaitingForRoom();
 		try {
 			Route(message);
 		} finally {
 			_dequeuing = outer;
+		}
+	}
+
+	/// <summary>
+	/// The most messages this model lets wait in its queue before it stops taking events from the store, or
+	/// null, the default, for no limit. Set it in the constructor, before starting anything.
+	/// </summary>
+	/// <remarks>
+	/// <para>Set one where a stream's history is large and the handlers are slower than the store, so that
+	/// what has been read but not handled does not fill memory. Nothing is dropped: reading pauses and
+	/// resumes, during the read and on the live subscription alike.</para>
+	/// <para>It holds back the streams started with <c>StartAsync</c> or <see cref="StartAllAsync"/>, over a
+	/// connection that offers <see cref="IConfiguredConnection.GetAsyncReader"/> and
+	/// <see cref="IConfiguredConnection.GetAsyncListener"/>. Messages arriving any other way — a blocking
+	/// <c>Start</c>, a relay, <see cref="Publish"/> — count towards the limit but are not held back by it.</para>
+	/// <para>Each stream checks after handing over an event, so the queue can pass the limit by as many
+	/// events as there are streams.</para>
+	/// </remarks>
+	/// <exception cref="ArgumentOutOfRangeException">The value is less than one.</exception>
+	protected int? QueueLimit {
+		get;
+		init {
+			if (value is { } limit)
+				ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1, nameof(QueueLimit));
+			field = value;
+		}
+	}
+
+	private readonly object _roomLock = new();
+	private volatile TaskCompletionSource? _room;
+
+	/// <summary>Completes once fewer than <see cref="QueueLimit"/> messages are queued.</summary>
+	private Task WaitForRoom(CancellationToken cancellationToken) {
+		if (QueueLimit is not { } limit || _queue.MessageCount < limit)
+			return Task.CompletedTask;
+		lock (_roomLock) {
+			// Counted only once _room can be seen: a message still counted then is dequeued later, and every
+			// dequeue looks at _room, so the last of them cannot go by without releasing this.
+			_room ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+			Interlocked.MemoryBarrier();
+			var room = _room.Task;
+			if (_queue.MessageCount < limit) {
+				_room.TrySetResult();
+				_room = null;
+			}
+			return room.WaitAsync(cancellationToken);
+		}
+	}
+
+	/// <summary>Lets the streams held back by <see cref="QueueLimit"/> go on, if the queue has room.</summary>
+	private void ReleaseWaitingForRoom() {
+		if (_room is null)
+			return;
+		lock (_roomLock) {
+			if (_queue.MessageCount >= QueueLimit)
+				return;
+			_room?.TrySetResult();
+			_room = null;
 		}
 	}
 
@@ -1220,7 +1329,12 @@ public abstract class ReadModelBase :
 		lock (_listeners) {
 			_listeners.Add(l);
 		}
+		FeedFrom(l, readAllPosition);
+		return l;
+	}
 
+	/// <summary>Seeds a listener's <c>$all</c> position and subscribes this model's queue to what it delivers.</summary>
+	private void FeedFrom(IListener l, Position? readAllPosition) {
 		l.SeedAllPosition(readAllPosition);
 		// Paired delivery rather than EventStream, so each event reaches the queue with its own
 		// checkpoint — what AppliedCheckpoints is built from.
@@ -1234,7 +1348,6 @@ public abstract class ReadModelBase :
 			CancellationToken.None,
 			TaskContinuationOptions.ExecuteSynchronously,
 			TaskScheduler.Default);
-		return l;
 	}
 
 	/// <summary>
@@ -1389,18 +1502,28 @@ public abstract class ReadModelBase :
 	}
 
 	/// <summary>
-	/// Start playback of a named stream on a task pool thread.
+	/// Start playback of a named stream without holding the calling thread.
 	/// Await <see cref="IsLive"/> to know when every started stream has been read and folded into
 	/// the model.
 	/// </summary>
+	/// <remarks>
+	/// <para>No thread is held while the store answers when the connection offers
+	/// <see cref="IConfiguredConnection.GetAsyncReader"/> and <see cref="IConfiguredConnection.GetAsyncListener"/>.
+	/// Otherwise the read holds a task pool thread throughout.</para>
+	/// <para>A store that fails the read faults <see cref="IsLive"/>. To bound how far the read runs ahead of
+	/// the handlers, set <see cref="QueueLimit"/>.</para>
+	/// </remarks>
 	/// <param name="stream">The name of the stream to play back.</param>
 	/// <param name="checkpoint">The event to start with.</param>
 	/// <param name="validateStream">ensure the stream exists on start</param>
-	/// <param name="cancelWaitToken">Cancellation token to cancel waiting if blockUntilLive is true.</param>
+	/// <param name="cancelWaitToken">
+	/// Abandons the start, which cancels <see cref="IsLive"/>. Where the connection can only block, it is
+	/// honoured only until the read begins.
+	/// </param>
 	public void StartAsync(string stream, long? checkpoint = null, bool validateStream = false,
 		CancellationToken cancelWaitToken = default) {
 		EnsureStreamNotStarted(stream);
-		RunStartAsync(() => {
+		RunStartAsync(stream, checkpoint, validateStream, () => {
 			using var reader = _getReader();
 			reader.Read(stream, () => ReadCompleted, checkpoint);
 			if (_disposed)
@@ -1438,19 +1561,24 @@ public abstract class ReadModelBase :
 	}
 
 	/// <summary>
-	/// Start playback of a specific stream of type <typeparamref name="TAggregate"/> on a task pool thread.
+	/// Start playback of a specific stream of type <typeparamref name="TAggregate"/> without holding the calling thread.
 	/// Await <see cref="IsLive"/> to know when every started stream has been read and folded into
 	/// the model.
 	/// </summary>
+	/// <remarks>As for <see cref="StartAsync(string, long?, bool, CancellationToken)"/>.</remarks>
 	/// <typeparam name="TAggregate">The type of stream to play back.</typeparam>
 	/// <param name="id">The ID of the stream to play back.</param>
 	/// <param name="checkpoint">The event to start with.</param>
 	/// <param name="validateStream">ensure the stream exists on start</param>
-	/// <param name="cancelWaitToken">Cancellation token to cancel waiting if blockUntilLive is true.</param>
+	/// <param name="cancelWaitToken">
+	/// Abandons the start, which cancels <see cref="IsLive"/>. Where the connection can only block, it is
+	/// honoured only until the read begins.
+	/// </param>
 	public void StartAsync<TAggregate>(Guid id, long? checkpoint = null, bool validateStream = false,
 		CancellationToken cancelWaitToken = default) where TAggregate : class, IEventSource {
-		EnsureStreamNotStarted(_namer.GenerateForAggregate(typeof(TAggregate), id));
-		RunStartAsync(() => {
+		var stream = _namer.GenerateForAggregate(typeof(TAggregate), id);
+		EnsureStreamNotStarted(stream);
+		RunStartAsync(stream, checkpoint, validateStream, () => {
 			using var reader = _getReader();
 			reader.Read<TAggregate>(id, () => ReadCompleted, checkpoint);
 			if (_disposed)
@@ -1487,18 +1615,23 @@ public abstract class ReadModelBase :
 
 	/// <summary>
 	/// Start a category listener for type <typeparamref name="TAggregate"/>.
-	/// Events are played back on a task pool thread.
+	/// The calling thread is not held.
 	/// Await <see cref="IsLive"/> to know when every started stream has been read and folded into
 	/// the model.
 	/// </summary>
+	/// <remarks>As for <see cref="StartAsync(string, long?, bool, CancellationToken)"/>.</remarks>
 	/// <typeparam name="TAggregate">The type of stream to play back.</typeparam>
 	/// <param name="checkpoint">The event to start with.</param>
 	/// <param name="validateStream">ensure the stream exists on start</param>
-	/// <param name="cancelWaitToken">Cancellation token to cancel waiting if blockUntilLive is true.</param>
+	/// <param name="cancelWaitToken">
+	/// Abandons the start, which cancels <see cref="IsLive"/>. Where the connection can only block, it is
+	/// honoured only until the read begins.
+	/// </param>
 	public void StartAsync<TAggregate>(long? checkpoint = null, bool validateStream = false,
 		CancellationToken cancelWaitToken = default) where TAggregate : class, IEventSource {
-		EnsureStreamNotStarted(_namer.GenerateForCategory(typeof(TAggregate)));
-		RunStartAsync(() => {
+		var stream = _namer.GenerateForCategory(typeof(TAggregate));
+		EnsureStreamNotStarted(stream);
+		RunStartAsync(stream, checkpoint, validateStream, () => {
 			using var reader = _getReader();
 			reader.Read<TAggregate>(() => ReadCompleted, checkpoint);
 			if (_disposed)
@@ -1530,6 +1663,7 @@ public abstract class ReadModelBase :
 		// Set before anything is torn down, so a capture registered at any point from here on abandons
 		// itself. Until now this held only because Dispose happens to run this method twice.
 		_closing = true;
+		_stopping.Cancel();
 		lock (_listeners) {
 			_listeners.ForEach(l => l.Dispose());
 		}

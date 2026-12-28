@@ -174,16 +174,7 @@ public sealed class CategoryStream<TAggregate> : IDisposable where TAggregate : 
 	/// refused rather than half-attached: a relay is either registered before the read begins or
 	/// throws.</para></remarks>
 	public void Start(CancellationToken cancelWaitToken = default) {
-		ObjectDisposedException.ThrowIf(_disposed, this);
-		lock (_relayLock) {
-			if (_started)
-				throw new InvalidOperationException($"{_name} has already been started.");
-			_started = true;
-		}
-
-		var checkpoint = LowestPositionNeeded();
-		Log.Debug($"{_name} starting catch-up from checkpoint {(checkpoint?.ToString() ?? "start of stream")} " +
-				  $"for {RelayCount()} relay(s).");
+		var checkpoint = BeginStart();
 
 		try {
 			using (var reader = _connection.GetReader(_name, _ => { })) {
@@ -215,17 +206,79 @@ public sealed class CategoryStream<TAggregate> : IDisposable where TAggregate : 
 		}
 	}
 
+	/// <summary>Marks the stream started, refusing a second start, and returns where its read must begin.</summary>
+	private long? BeginStart() {
+		ObjectDisposedException.ThrowIf(_disposed, this);
+		lock (_relayLock) {
+			if (_started)
+				throw new InvalidOperationException($"{_name} has already been started.");
+			_started = true;
+		}
+
+		var checkpoint = LowestPositionNeeded();
+		Log.Debug($"{_name} starting catch-up from checkpoint {(checkpoint?.ToString() ?? "start of stream")} " +
+				  $"for {RelayCount()} relay(s).");
+		return checkpoint;
+	}
+
+	private readonly CancellationTokenSource _stopping = new();
+
+	private async Task ReadThenListen(IStreamReaderAsync reader, IListenerAsync listener, CancellationToken cancellationToken) {
+		long? checkpoint;
+		try {
+			checkpoint = BeginStart();
+		} catch {
+			reader.Dispose();
+			listener.Dispose();
+			throw;
+		}
+		using var abandoned = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+		try {
+			using (reader) {
+				reader.PairedHandle = RelayRead;
+				await reader.ReadAsync(StreamName, checkpoint, cancellationToken: abandoned.Token).ConfigureAwait(false);
+				checkpoint = reader.Position ?? checkpoint;
+			}
+
+			_listener = listener;
+			_listenerSubscription = listener.SubscribeToDelivery(RelayLive);
+			await listener.StartAsync(StreamName, checkpoint, cancellationToken: abandoned.Token).ConfigureAwait(false);
+		} catch (Exception ex) {
+			listener.Dispose();
+			// Disposal took the relays and drained them, and is why this start did not finish.
+			if (_disposed && ex is OperationCanceledException or ObjectDisposedException)
+				return;
+			// Every target is holding its liveness open for a source that will now never arrive.
+			foreach (var relay in CurrentRelays())
+				relay.Drain();
+			throw;
+		}
+	}
+
 	/// <summary>
-	/// Runs <see cref="Start"/> on a task pool thread. Call once, <b>after</b> every
-	/// <see cref="RelayTo"/>; a relay attached after this throws, and <see cref="Start"/> says why.
+	/// The counterpart of <see cref="Start"/> that does not run on the calling thread. Call once, <b>after</b>
+	/// every <see cref="RelayTo"/>; a relay attached after this throws, and <see cref="Start"/> says why.
 	/// </summary>
-	/// <param name="cancelWaitToken">Cancellation token passed to the live listener.</param>
+	/// <remarks>
+	/// Holds no thread while the store answers when the connection offers
+	/// <see cref="IConfiguredConnection.GetAsyncReader"/> and <see cref="IConfiguredConnection.GetAsyncListener"/>;
+	/// otherwise it runs <see cref="Start"/> on a task pool thread.
+	/// </remarks>
+	/// <param name="cancelWaitToken">
+	/// Abandons the start, which releases the targets. Where the connection can only block, it is honoured
+	/// only until the read begins.
+	/// </param>
 	/// <returns>A task that completes when the catch-up read has finished and the live listener has been
 	/// started. It does not signal that the stream has gone live.</returns>
 	/// <exception cref="InvalidOperationException">The stream has already been started. Thrown from the
 	/// returned task.</exception>
 	public Task StartAsync(CancellationToken cancelWaitToken = default) =>
-		Task.Run(() => Start(cancelWaitToken), cancelWaitToken);
+		Task.Run(() => {
+			if (AwaitableConnection.TryGet(_connection, _name, _ => { }, out var reader, out var listener))
+				return ReadThenListen(reader, listener, cancelWaitToken);
+			Start(cancelWaitToken);
+			return Task.CompletedTask;
+		}, cancelWaitToken);
 
 	/// <summary>
 	/// Stops reading and listening, and releases every relay's registration on its target — disposing
@@ -247,6 +300,7 @@ public sealed class CategoryStream<TAggregate> : IDisposable where TAggregate : 
 			_relays.Clear();
 		}
 
+		_stopping.Cancel();
 		_reader?.Cancel();
 		_listenerSubscription?.Dispose();
 		_listener?.Dispose();

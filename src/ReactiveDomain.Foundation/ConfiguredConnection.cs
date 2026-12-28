@@ -37,15 +37,30 @@ public class ConfiguredConnection(
 	}
 
 	/// <inheritdoc/>
-	public IRepositoryAsync GetAsyncRepository(Func<Guid>? currentPolicyUserId = null) {
-		if (Connection is not IStreamStoreConnectionAsync connection)
-			throw new NotSupportedException(
-				$"{Connection.GetType().Name} does not implement {nameof(IStreamStoreConnectionAsync)}. Use {nameof(GetRepository)}.");
-		return new StreamStoreRepositoryAsync(StreamNamer, connection, Serializer, currentPolicyUserId);
-	}
+	public IRepositoryAsync GetAsyncRepository(Func<Guid>? currentPolicyUserId = null) =>
+		new StreamStoreRepositoryAsync(StreamNamer, AwaitableConnection.Require(Connection, nameof(GetRepository)),
+			Serializer, currentPolicyUserId);
 
 	/// <inheritdoc/>
 	public ICorrelatedRepositoryAsync GetAsyncCorrelatedRepository(
 		IRepositoryAsync? baseRepository = null, Func<Guid>? currentPolicyUserId = null) =>
 		new CorrelatedStreamStoreRepositoryAsync(baseRepository ?? GetAsyncRepository(currentPolicyUserId));
+
+	/// <inheritdoc/>
+	public IListenerAsync GetAsyncListener(string name) {
+		AwaitableConnection.Require(Connection, nameof(GetListener));
+		return new StreamListener(name, Connection, StreamNamer, Serializer);
+	}
+
+	/// <inheritdoc/>
+	public IListenerAsync GetAsyncQueuedListener(string name) {
+		AwaitableConnection.Require(Connection, nameof(GetQueuedListener));
+		return new QueuedStreamListener(name, Connection, StreamNamer, Serializer);
+	}
+
+	/// <inheritdoc/>
+	public IStreamReaderAsync GetAsyncReader(string name, Action<IMessage> handle) {
+		AwaitableConnection.Require(Connection, nameof(GetReader));
+		return new StreamReader(name, Connection, StreamNamer, Serializer, handle);
+	}
 }

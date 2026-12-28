@@ -34,4 +34,36 @@ public interface IConfiguredConnection {
 	ICorrelatedRepositoryAsync GetAsyncCorrelatedRepository(
 		IRepositoryAsync? baseRepository = null, Func<Guid>? currentPolicyUserId = null) =>
 		new CorrelatedStreamStoreRepositoryAsync(baseRepository ?? GetAsyncRepository(currentPolicyUserId));
+
+	/// <summary>Gets a listener that can be started without holding a thread while the store answers.</summary>
+	/// <remarks>
+	/// <para>Choose this over <see cref="GetListener"/> wherever the caller can await. As with
+	/// <see cref="GetAsyncRepository"/>, a connection that can only block throws here.</para>
+	/// <para><see cref="ReadModelBase.StartAsync(string, long?, bool, CancellationToken)"/> and
+	/// <see cref="CategoryStream{TAggregate}.StartAsync"/> use this and <see cref="GetAsyncReader"/> when both
+	/// are offered, and <see cref="GetListener"/> and <see cref="GetReader"/> otherwise. An implementation that
+	/// customizes one pair must offer both of the other, or neither.</para>
+	/// </remarks>
+	/// <param name="name">The listener's name, for telling listeners apart when debugging.</param>
+	/// <exception cref="NotSupportedException">This connection offers no such listener; use <see cref="GetListener"/>.</exception>
+	IListenerAsync GetAsyncListener(string name) =>
+		throw new NotSupportedException(
+			$"{GetType().Name} does not provide an asynchronous listener. Use {nameof(GetListener)}.");
+
+	/// <summary>Gets a listener that delivers from a queue of its own and can be started without holding a thread.</summary>
+	/// <remarks>Choose this over <see cref="GetQueuedListener"/> wherever the caller can await.</remarks>
+	/// <param name="name">The listener's name, for telling listeners apart when debugging.</param>
+	/// <exception cref="NotSupportedException">This connection offers no such listener; use <see cref="GetQueuedListener"/>.</exception>
+	IListenerAsync GetAsyncQueuedListener(string name) =>
+		throw new NotSupportedException(
+			$"{GetType().Name} does not provide an asynchronous queued listener. Use {nameof(GetQueuedListener)}.");
+
+	/// <summary>Gets a reader that can read a stream without holding a thread while the store answers.</summary>
+	/// <remarks>Choose this over <see cref="GetReader"/> wherever the caller can await.</remarks>
+	/// <param name="name">The reader's name, for telling readers apart when debugging.</param>
+	/// <param name="handle">Receives each event read.</param>
+	/// <exception cref="NotSupportedException">This connection offers no such reader; use <see cref="GetReader"/>.</exception>
+	IStreamReaderAsync GetAsyncReader(string name, Action<IMessage> handle) =>
+		throw new NotSupportedException(
+			$"{GetType().Name} does not provide an asynchronous reader. Use {nameof(GetReader)}.");
 }

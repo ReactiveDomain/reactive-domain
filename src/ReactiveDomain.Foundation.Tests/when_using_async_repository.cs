@@ -264,6 +264,11 @@ public sealed class when_using_async_repository : IDisposable {
 
 		public Task HardDeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
 			inner.HardDeleteStreamAsync(stream, expectedVersion, cancellationToken);
+		public Task<IDisposable> SubscribeToStreamAsync(string stream, Func<RecordedEvent, CancellationToken, Task> eventAppeared, Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+		public Task<IDisposable> SubscribeToStreamFromAsync(string stream, long? lastCheckpoint, Func<RecordedEvent, CancellationToken, Task> eventAppeared, Action? liveProcessingStarted = null, Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+		public Task<IDisposable> SubscribeToAllAsync(Func<RecordedEvent, CancellationToken, Task> eventAppeared, Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, bool resolveLinkTos = true, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+		public Task<IDisposable> SubscribeToAllFromAsync(Position from, Func<RecordedEvent, CancellationToken, Task> eventAppeared, Action? liveProcessingStarted = null, Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, bool resolveLinkTos = true, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+		public Task<IDisposable> SubscribeToAllFilteredAsync(Position from, Func<RecordedEvent, CancellationToken, Task> eventAppeared, StreamStoreEventFilter? filter, Action? liveProcessingStarted = null, Action<Position>? checkpointReached = null, Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null, bool resolveLinkTos = false, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 	}
 
 	private sealed class MinimalEventSource : IEventSource {

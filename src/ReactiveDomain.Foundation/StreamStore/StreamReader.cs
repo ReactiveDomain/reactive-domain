@@ -10,7 +10,7 @@ namespace ReactiveDomain.Foundation;
 /// The Raw events returned from the Stream will be unwrapped using the provided serializer and
 /// handed to the injected handler.
 ///</summary>
-public class StreamReader : IStreamReader {
+public class StreamReader : IStreamReaderAsync {
 	protected readonly string ReaderName;
 	private readonly IStreamNameBuilder _streamNameBuilder;
 	protected readonly IEventSerializer Serializer;
@@ -221,6 +221,88 @@ public class StreamReader : IStreamReader {
 		} while (currentSlice?.IsEndOfStream == false && !_cancelled && remaining != 0);
 		if (FirstEventRead) { SpinWait.SpinUntil(() => { try { return completionCheck(); } catch { return true; } }); }
 		return FirstEventRead;
+	}
+
+	/// <inheritdoc/>
+	public Func<CancellationToken, Task>? Pace { private get; set; }
+
+	/// <inheritdoc/>
+	public Task<bool> ReadAsync(Type tMessage, long? checkpoint = null, long? count = null, bool readBackwards = false,
+		CancellationToken cancellationToken = default) {
+		if (!typeof(IMessage).IsAssignableFrom(tMessage)) {
+			throw new ArgumentException("tMessage must implement IMessage", nameof(tMessage));
+		}
+		return ReadAsync(_streamNameBuilder.GenerateForEventType(tMessage.Name), checkpoint, count, readBackwards,
+			cancellationToken);
+	}
+
+	/// <inheritdoc/>
+	public Task<bool> ReadAsync<TAggregate>(long? checkpoint = null, long? count = null, bool readBackwards = false,
+		CancellationToken cancellationToken = default) where TAggregate : class, IEventSource =>
+		ReadAsync(_streamNameBuilder.GenerateForCategory(typeof(TAggregate)), checkpoint, count, readBackwards,
+			cancellationToken);
+
+	/// <inheritdoc/>
+	public Task<bool> ReadAsync<TAggregate>(Guid id, long? checkpoint = null, long? count = null,
+		bool readBackwards = false, CancellationToken cancellationToken = default) where TAggregate : class, IEventSource =>
+		ReadAsync(_streamNameBuilder.GenerateForAggregate(typeof(TAggregate), id), checkpoint, count, readBackwards,
+			cancellationToken);
+
+	/// <inheritdoc/>
+	public virtual async Task<bool> ReadAsync(string streamName, long? checkpoint = null, long? count = null,
+		bool readBackwards = false, CancellationToken cancellationToken = default) {
+		if (checkpoint != null)
+			Ensure.Nonnegative((long)checkpoint, nameof(checkpoint));
+		if (count != null)
+			Ensure.Positive((long)count, nameof(count));
+		var connection = AwaitableConnection.Require(_streamStoreConnection, nameof(Read));
+
+		_cancelled = false;
+		if (readBackwards && checkpoint is 0) {
+			// Nothing precedes the first event, and asking for -1 would read from the stream's end instead.
+			Begin();
+			return false;
+		}
+		var started = false;
+		var sliceStart = checkpoint is null
+			? readBackwards ? -1 : 0
+			: checkpoint.Value + (readBackwards ? -1 : 1);
+		var remaining = count ?? long.MaxValue;
+		StreamEventsSlice slice;
+		do {
+			var page = Math.Min(remaining, ReadPageSize);
+			slice = await (readBackwards
+				? connection.ReadStreamBackwardAsync(streamName, sliceStart, page, cancellationToken)
+				: connection.ReadStreamForwardAsync(streamName, sliceStart, page, cancellationToken)).ConfigureAwait(false);
+
+			if (!started) {
+				if (slice is StreamNotFoundSlice or StreamDeletedSlice)
+					return false;
+				started = true;
+				Begin();
+			}
+			remaining -= slice.Events.Length;
+			sliceStart = slice.NextEventNumber;
+
+			foreach (var recordedEvent in slice.Events) {
+				cancellationToken.ThrowIfCancellationRequested();
+				if (_cancelled)
+					break;
+				EventRead(recordedEvent);
+				if (Pace is { } pace)
+					await pace(cancellationToken).ConfigureAwait(false);
+			}
+		} while (!slice.IsEndOfStream && !_cancelled && remaining != 0);
+		return FirstEventRead;
+
+		void Begin() {
+			lock (_checkpointLock) {
+				FirstEventRead = false;
+				_resumeAt = checkpoint;
+				_hasRead = true;
+				StreamName = streamName;
+			}
+		}
 	}
 
 	/// <summary>

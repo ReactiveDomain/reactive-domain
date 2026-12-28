@@ -113,6 +113,20 @@ public class QueuedStreamListener : StreamListener, IHandle<IMessage> {
 		}
 	}
 
+	/// <inheritdoc/>
+	public override Task StartAsync(string streamName, long? checkpoint = null, bool waitUntilLive = false,
+		bool validateStream = false, CancellationToken cancellationToken = default) {
+		lock (_queueLock) {
+			if (!_queueStarted)
+				SyncQueue.Start();
+			_queueStarted = true;
+		}
+		return base.StartAsync(streamName, checkpoint, waitUntilLive, validateStream, cancellationToken);
+	}
+
+	private readonly object _queueLock = new();
+	private bool _queueStarted;
+
 	private IDisposable Pause() {
 		_running.Reset();
 		return new Disposer(() => { Resume(); return Unit.Default; });

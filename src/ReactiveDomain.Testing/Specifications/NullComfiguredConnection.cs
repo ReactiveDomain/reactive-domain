@@ -75,6 +75,15 @@ public class NullConfiguredConnection : IConfiguredConnection {
 		return new NullRepository();
 	}
 
+	/// <summary>Gets a <see cref="NullListener"/>.</summary>
+	public IListenerAsync GetAsyncListener(string name) => new NullListener(name);
+
+	/// <summary>Gets a <see cref="NullListener"/>.</summary>
+	public IListenerAsync GetAsyncQueuedListener(string name) => new NullListener(name);
+
+	/// <summary>Gets a <see cref="NullReader"/>; the handle is ignored.</summary>
+	public IStreamReaderAsync GetAsyncReader(string name, Action<IMessage> handle) => new NullReader(name);
+
 	/// <summary>Gets a <see cref="NullRepository"/>; the parameter is ignored.</summary>
 	public IRepositoryAsync GetAsyncRepository(Func<Guid>? currentPolicyUserId = null) => new NullRepository();
 

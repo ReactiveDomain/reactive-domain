@@ -1,4 +1,6 @@
 using ReactiveDomain.EventStore;
+using ReactiveDomain.Foundation;
+using ReactiveDomain.Messaging.Bus;
 using Xunit;
 using static ReactiveDomain.Testing.Tests.StreamStore.ScriptedGrpcStore;
 
@@ -18,7 +20,7 @@ public sealed class GrpcConnectionWrapperStarvationTests {
 
 	private readonly TaskCompletionSource _storeAnswers = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-	private GrpcConnectionWrapper ConnectWarm(Action callReachedStore) {
+	private GrpcConnectionWrapper ConnectWarm(Action callReachedStore, Func<Reply>? subscribed = null, Func<Reply>? read = null) {
 		var warm = false;
 		var connection = new ScriptedGrpcStore {
 			Answer = async (method, _) => {
@@ -26,9 +28,12 @@ public sealed class GrpcConnectionWrapperStarvationTests {
 					callReachedStore();
 					await _storeAnswers.Task.ConfigureAwait(false);
 				}
-				return Reply.Messages(method == Append
-					? [Appended(0, 1)]
-					: [LastStreamPosition(0), EventRead(Stream, 0)]);
+				return method switch {
+					Append => Reply.Messages(Appended(0, 1)),
+					Subscribe => subscribed!(),
+					_ when warm && read is not null => read(),
+					_ => Reply.Messages(LastStreamPosition(0), EventRead(Stream, 0))
+				};
 			}
 		}.Connect();
 		// Connecting needs the pool too, and is not what is under test.
@@ -61,6 +66,64 @@ public sealed class GrpcConnectionWrapperStarvationTests {
 
 		Assert.True(Task.WaitAll(pending, TestTimeouts.WaitFor), "Awaited calls did not complete.");
 	});
+
+	[Fact]
+	public Task subscriptions_all_catch_up_when_they_far_outnumber_the_pool_threads() => OffThePool(() => {
+		var subscriptions = PoolThreads * 8;
+		using var allAsked = new CountdownEvent(subscriptions);
+		using var allHandling = new CountdownEvent(subscriptions);
+		var handlersFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		using var connection = ConnectWarm(() => allAsked.Signal(), () => Reply.Messages(
+			Confirmed(), EventRead(Stream, 0), EventRead(Stream, 1), CaughtUp()));
+		using var pool = new CappedPool(PoolThreads);
+
+		var pending = Enumerable.Range(0, subscriptions).Select(_ => Task.Run(async () => {
+			var seen = new List<long>();
+			var live = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+			using var subscription = await connection.SubscribeToStreamFromAsync(Stream, null, async (e, _) => {
+				seen.Add(e.EventNumber);
+				if (e.EventNumber == 0) {
+					allHandling.Signal();
+					await handlersFinish.Task;
+				}
+			}, live.SetResult);
+			await live.Task;
+			Assert.Equal([0L, 1L], seen);
+		})).ToArray();
+
+		// More subscribes waiting to be confirmed at once than there are threads to hold them, and then
+		// more handlers part way through an event.
+		Assert.True(allAsked.Wait(TestTimeouts.WaitFor), $"{allAsked.CurrentCount} of {subscriptions} subscribes never reached the store.");
+		_storeAnswers.SetResult();
+		Assert.True(allHandling.Wait(TestTimeouts.WaitFor), $"{allHandling.CurrentCount} of {subscriptions} never got an event.");
+		handlersFinish.SetResult();
+
+		Assert.True(Task.WaitAll(pending, TestTimeouts.WaitFor), "Not every subscription caught up.");
+	});
+
+	[Fact]
+	public Task read_models_all_start_when_they_far_outnumber_the_pool_threads() => OffThePool(() => {
+		var models = PoolThreads * 4;
+		using var allReading = new CountdownEvent(models);
+		using var connection = ConnectWarm(() => { if (!allReading.IsSet) { allReading.Signal(); } },
+			() => Reply.Messages(Confirmed(), CaughtUp()), () => Reply.Messages(StreamNotFound(Stream)));
+		var configured = new ConfiguredConnection(connection, new PrefixedCamelCaseStreamNameBuilder(), new JsonMessageSerializer());
+		var started = Enumerable.Range(0, models).Select(i => new Model($"model{i}", configured)).ToArray();
+		using var pool = new CappedPool(PoolThreads);
+
+		foreach (var model in started) {
+			model.StartAsync(Stream);
+		}
+
+		Assert.True(allReading.Wait(TestTimeouts.WaitFor), $"{allReading.CurrentCount} of {models} reads never reached the store.");
+		_storeAnswers.SetResult();
+		Assert.True(Task.WaitAll(started.Select(m => (Task)m.IsLive).ToArray(), TestTimeouts.WaitFor), "Not every read model went live.");
+		foreach (var model in started) {
+			model.Dispose();
+		}
+	});
+
+	private sealed class Model(string name, IConfiguredConnection connection) : ReadModelBase(name, connection);
 
 	/// <summary>Runs the test body on a thread of its own, so the body never holds one of the capped pool's.</summary>
 	private static Task OffThePool(Action body) =>

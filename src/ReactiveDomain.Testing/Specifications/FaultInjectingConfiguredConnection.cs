@@ -30,6 +30,15 @@ public sealed class FaultInjectingConfiguredConnection(
 	public IListener GetQueuedListener(string name) => inner.GetQueuedListener(name);
 	public IStreamReader GetReader(string name, Action<IMessage> handle) => inner.GetReader(name, handle);
 
+	/// <inheritdoc/>
+	public IListenerAsync GetAsyncListener(string name) => inner.GetAsyncListener(name);
+
+	/// <inheritdoc/>
+	public IListenerAsync GetAsyncQueuedListener(string name) => inner.GetAsyncQueuedListener(name);
+
+	/// <inheritdoc/>
+	public IStreamReaderAsync GetAsyncReader(string name, Action<IMessage> handle) => inner.GetAsyncReader(name, handle);
+
 	public IRepository GetRepository(bool caching = false, Func<Guid>? currentPolicyUserId = null) =>
 		new FaultInjectingRepository(inner.GetRepository(caching, currentPolicyUserId), shouldFail);
 
