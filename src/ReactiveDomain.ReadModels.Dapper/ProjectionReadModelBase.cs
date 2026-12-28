@@ -36,7 +36,7 @@ public abstract class ProjectionReadModelBase : BufferedReadModelBase {
 
 	private readonly IProjectionDb _db;
 	private readonly IStreamNameBuilder _namer;
-	private readonly GuardedStream _eventStream;
+	private GuardedStream? _eventStream;
 	private readonly List<Action> _clearBuffers = [];
 	private readonly List<Action<IWriteScope>> _tableWriters = [];
 	private readonly Guid _writer = Guid.NewGuid();
@@ -59,12 +59,13 @@ public abstract class ProjectionReadModelBase : BufferedReadModelBase {
 		Name = name;
 		_db = db;
 		_namer = connection.StreamNamer;
-		_eventStream = new GuardedStream(base.EventStream, this);
 	}
 
 	/// <summary>Where handlers subscribe. A handler that throws stops the projection; see the class remarks.</summary>
-	/// <remarks>Hides the base property rather than overriding it, so a <see cref="ReadModelBase"/>-typed reference reaches the unguarded base stream, where a throwing handler is only logged and the next flush checkpoints past the event it never applied. Subscribe through the derived type only. A handler subscribes to a message type once; a second subscription throws.</remarks>
-	public new ISubscriber EventStream => _eventStream;
+	/// <remarks>A handler subscribes to a message type once; a second subscription throws.</remarks>
+	public override ISubscriber EventStream =>
+		// Created on first use, not in the constructor: a base constructor may already subscribe through it.
+		LazyInitializer.EnsureInitialized(ref _eventStream, () => new GuardedStream(base.EventStream, this));
 
 	/// <summary>Declares a table this projection writes, and returns the buffer its handlers write through.</summary>
 	/// <exception cref="InvalidOperationException">The table is not listed in this projection's <see cref="OwnedTablesAttribute"/>.</exception>

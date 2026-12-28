@@ -1,4 +1,5 @@
 using ReactiveDomain.Foundation;
+using ReactiveDomain.Messaging.Bus;
 
 namespace ReactiveDomain.ReadModels.Tests;
 
@@ -122,6 +123,23 @@ public abstract class when_projecting_counts : IDisposable {
 		H.CatchUp(rm);
 		Assert.Equal(1, Written(thing));
 		Assert.Equal(checkpoint, Saved(rm.Name));
+	}
+
+	[SkippableFact]
+	public void a_handler_subscribed_through_the_base_type_stops_the_projection_when_it_throws() {
+		var rm = H.Start(new CountsRM(H.Connection, H.Db));
+		ReadModelBase model = rm;
+		model.EventStream.Subscribe(new AdHocHandler<ThingCounted>(e => {
+			if (e.By == 13)
+				throw new InvalidOperationException("cannot count 13");
+		}));
+		var thing = H.Count(by: 1);
+		H.CatchUp(rm);
+
+		H.Count(thing, by: 13);
+
+		Harness.Eventually(() => rm.Fault is not null, "the projection did not stop");
+		Assert.IsType<InvalidOperationException>(rm.Fault);
 	}
 
 	[SkippableFact]
