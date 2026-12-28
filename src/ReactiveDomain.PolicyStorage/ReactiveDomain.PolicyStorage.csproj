@@ -15,7 +15,6 @@
 		<PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
 		<PackageReference Include="System.DirectoryServices" Version="10.0.10" />
 		<PackageReference Include="System.DirectoryServices.AccountManagement" Version="10.0.10" />
-		<PackageReference Include="System.Text.Encodings.Web" Version="10.0.10" />
 	</ItemGroup>
 	<ItemGroup>
 		<ProjectReference Include="..\ReactiveDomain.Foundation\ReactiveDomain.Foundation.csproj" />
