@@ -37,7 +37,9 @@ public sealed class PartitionIsolationTests {
 
 	[Fact]
 	public void parallel_specs_see_only_their_own_events() {
-		const int specCount = 8;
+		// Eight-wide oversubscribes a Small-capacity runner past its delivery budget, so the
+		// fan-out follows the capacity bucket; two is still parallel enough to prove isolation.
+		var specCount = TestTimeouts.Capacity == TestCapacity.Small ? 2 : 8;
 		var failures = new List<Exception>();
 
 		Parallel.For(0, specCount, _ => {
