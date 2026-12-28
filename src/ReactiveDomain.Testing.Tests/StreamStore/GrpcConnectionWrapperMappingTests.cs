@@ -140,5 +140,36 @@ public sealed class GrpcConnectionWrapperMappingTests {
 		Assert.IsType<KurrentDB.Client.StreamDeletedException>(thrown.InnerException);
 	}
 
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void deleting_a_hard_deleted_stream_throws_stream_deleted(bool hard) {
+		using var connection = Scripted(Reply.StreamDeleted(Deleted));
+
+		var thrown = Assert.Throws<ReactiveDomain.StreamDeletedException>(() => {
+			if (hard)
+				connection.HardDeleteStream(Deleted, ExpectedVersion.Any);
+			else
+				connection.DeleteStream(Deleted, ExpectedVersion.Any);
+		});
+
+		Assert.Equal(new StreamName(Deleted), thrown.Stream);
+		Assert.IsType<KurrentDB.Client.StreamDeletedException>(thrown.InnerException);
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task deleting_async_a_hard_deleted_stream_throws_stream_deleted(bool hard) {
+		using var connection = Scripted(Reply.StreamDeleted(Deleted));
+
+		var thrown = await Assert.ThrowsAsync<ReactiveDomain.StreamDeletedException>(() => hard
+			? connection.HardDeleteStreamAsync(Deleted, ExpectedVersion.Any)
+			: connection.DeleteStreamAsync(Deleted, ExpectedVersion.Any));
+
+		Assert.Equal(new StreamName(Deleted), thrown.Stream);
+		Assert.IsType<KurrentDB.Client.StreamDeletedException>(thrown.InnerException);
+	}
+
 	private static ReactiveDomain.EventData NewEvent() => new(Guid.NewGuid(), "Scripted", true, [1], [2]);
 }
