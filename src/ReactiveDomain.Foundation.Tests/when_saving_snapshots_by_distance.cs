@@ -93,6 +93,10 @@ public sealed class when_saving_snapshots_by_distance : IClassFixture<StreamStor
 
 		Append(stream, 2);
 		Assert.True(parked.Wait(TestTimeouts.ThrottleWaitFor));
+		// Parked on the fourth event; a drain can only apply what was delivered, so wait for the
+		// fifth to be handed to the queue before disposing.
+		AssertEx.IsOrBecomesTrue(
+			() => rm.GetCheckpoint().FirstOrDefault()?.Version == 4, TestTimeouts.ThrottleWaitFor);
 
 		park.Set();
 		rm.Dispose();

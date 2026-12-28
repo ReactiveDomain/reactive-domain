@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
 using ReactiveDomain.Testing;
@@ -12,7 +13,7 @@ public sealed class when_using_catch_up_connection : IDisposable {
 	private static readonly PrefixedCamelCaseStreamNameBuilder Namer =
 		new(nameof(when_using_catch_up_connection));
 
-	private readonly MockStreamStoreConnection _conn = new(nameof(when_using_catch_up_connection));
+	private readonly GrpcConnectionWrapper _conn = StreamStoreTestHost.CreateConnection(nameof(when_using_catch_up_connection));
 	private readonly CatchUpConnection _catchUp;
 	private readonly string _stream = $"catchUpTest{Guid.NewGuid():N}";
 

@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
 using ReactiveDomain.Testing;
@@ -11,14 +12,14 @@ namespace ReactiveDomain.Foundation.Tests;
 // with the handler wedged, under live traffic, and across two streams at once.
 // ReSharper disable once InconsistentNaming
 public sealed class when_capturing_a_consistent_snapshot : IDisposable {
-	private readonly MockStreamStoreConnection _conn;
+	private readonly GrpcConnectionWrapper _conn;
 	private readonly IEventSerializer _serializer = new JsonMessageSerializer();
 	private readonly IStreamNameBuilder _namer =
 		new PrefixedCamelCaseStreamNameBuilder(nameof(when_capturing_a_consistent_snapshot));
 	private readonly IConfiguredConnection _configured;
 
 	public when_capturing_a_consistent_snapshot() {
-		_conn = new MockStreamStoreConnection(nameof(when_capturing_a_consistent_snapshot));
+		_conn = StreamStoreTestHost.CreateConnection(nameof(when_capturing_a_consistent_snapshot));
 		_conn.Connect();
 		_configured = new ConfiguredConnection(_conn, _namer, _serializer);
 	}
@@ -309,6 +310,8 @@ public sealed class when_capturing_a_consistent_snapshot : IDisposable {
 		// Wedged after going live, so the capture is outstanding while the model is otherwise idle.
 		rm.Wedge();
 		Append(stream, 1);
+		AssertEx.IsOrBecomesTrue(
+			() => rm.GetCheckpoint().FirstOrDefault()?.Version == 3, TestTimeouts.ThrottleWaitFor);
 		var capturing = rm.CaptureConsistentState();
 		Assert.False(capturing.IsCompleted);
 

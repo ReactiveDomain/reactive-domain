@@ -1,6 +1,7 @@
 using System.Reactive;
 using System.Text;
 using Newtonsoft.Json.Linq;
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Testing;
 using ReactiveDomain.Testing.EventStore;
 using Xunit;
@@ -9,7 +10,7 @@ namespace ReactiveDomain.Foundation.Tests;
 
 // ReSharper disable once InconsistentNaming
 public sealed class when_repeating_a_save_that_threw : IDisposable {
-	private readonly MockStreamStoreConnection _store = new("repeatedSave");
+	private readonly GrpcConnectionWrapper _store = StreamStoreTestHost.CreateConnection("repeatedSave");
 	private readonly LossyConnection _lossy;
 	private readonly PrefixedCamelCaseStreamNameBuilder _namer = new();
 	private readonly ConfiguredConnection _configured;
@@ -59,7 +60,9 @@ public sealed class when_repeating_a_save_that_threw : IDisposable {
 
 		Assert.Equal(3, StoredEvents(created).Length);
 		Assert.Equal(2, checkpoint.Version);
-		Assert.Equal(StoredEvents(created)[^1].Position, checkpoint.Position);
+		// At or after the last event: a store may report the write as a whole, which sits past the
+		// batch's last event, and a Position supports comparison only.
+		Assert.True(StoredEvents(created)[^1].Position!.Value <= checkpoint.Position!.Value);
 		Assert.Equal(2, created.Version);
 		Assert.False(created.HasRecordedEvents);
 
@@ -83,7 +86,9 @@ public sealed class when_repeating_a_save_that_threw : IDisposable {
 		var checkpoint = await Save(aggregate, async);
 
 		Assert.Equal(2, checkpoint.Version);
-		Assert.Equal(StoredEvents(aggregate)[2].Position, checkpoint.Position);
+		// Names the recognised write, not the head the stream has since moved to.
+		Assert.True(StoredEvents(aggregate)[2].Position!.Value <= checkpoint.Position!.Value);
+		Assert.True(checkpoint.Position!.Value < StoredEvents(aggregate)[3].Position!.Value);
 		Assert.Equal(4, StoredEvents(aggregate).Length);
 	}
 
@@ -220,7 +225,7 @@ public sealed class when_repeating_a_save_that_threw : IDisposable {
 	private enum Loss { None, BeforeWriting, AfterWriting }
 
 	/// <summary>A connection that can lose the store's answer to an append, or the append itself.</summary>
-	private sealed class LossyConnection(MockStreamStoreConnection inner) : IStreamStoreConnection, IStreamStoreConnectionAsync {
+	private sealed class LossyConnection(GrpcConnectionWrapper inner) : IStreamStoreConnection, IStreamStoreConnectionAsync {
 		/// <summary>What happens to the next append; the one after goes through.</summary>
 		public Loss NextAppend { get; set; }
 		/// <summary>Has the store see different ids from those it is sent.</summary>

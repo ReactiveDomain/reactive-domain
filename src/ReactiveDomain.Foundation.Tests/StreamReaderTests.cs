@@ -23,7 +23,7 @@ public class StreamReaderTests : IClassFixture<StreamStoreConnectionFixture>, IH
 	public StreamReaderTests(ITestOutputHelper toh, StreamStoreConnectionFixture fixture) {
 		_toh = toh;
 		_streamNameBuilder = new PrefixedCamelCaseStreamNameBuilder("UnitTest");
-		var mockStreamStore = new MockStreamStoreConnection("Test-" + Guid.NewGuid());
+		var mockStreamStore = StreamStoreTestHost.CreateConnection("Test-" + Guid.NewGuid());
 		mockStreamStore.Connect();
 
 		_stores.Add(mockStreamStore);

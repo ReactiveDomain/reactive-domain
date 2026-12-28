@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Testing.EventStore;
 using Xunit;
@@ -5,7 +6,8 @@ using Xunit;
 namespace ReactiveDomain.Testing.Tests.Specifications;
 
 public sealed class FaultInjectingConfiguredConnectionTests : IDisposable {
-	private readonly MockStreamStoreConnection _conn = new(nameof(FaultInjectingConfiguredConnectionTests));
+	private readonly GrpcConnectionWrapper _conn =
+		StreamStoreTestHost.CreateConnection(nameof(FaultInjectingConfiguredConnectionTests));
 	private readonly IConfiguredConnection _inner;
 	private readonly Guid _poisonId = Guid.NewGuid();
 	private readonly FaultInjectingConfiguredConnection _faulting;

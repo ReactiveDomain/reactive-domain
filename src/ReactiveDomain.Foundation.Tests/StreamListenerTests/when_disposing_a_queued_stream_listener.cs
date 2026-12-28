@@ -18,7 +18,7 @@ public sealed class when_disposing_a_queued_stream_listener {
 
 	[Fact]
 	public void disposing_a_draining_listener_does_not_time_out() {
-		var conn = new MockStreamStoreConnection(nameof(when_disposing_a_queued_stream_listener));
+		var conn = StreamStoreTestHost.CreateConnection(nameof(when_disposing_a_queued_stream_listener));
 		conn.Connect();
 		var stream = _namer.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
 		for (var i = 0; i < 200; i++)
@@ -47,7 +47,7 @@ public sealed class when_disposing_a_queued_stream_listener {
 	/// </summary>
 	[Fact]
 	public void disposing_twice_is_a_no_op() {
-		var conn = new MockStreamStoreConnection(nameof(when_disposing_a_queued_stream_listener));
+		var conn = StreamStoreTestHost.CreateConnection(nameof(when_disposing_a_queued_stream_listener));
 		conn.Connect();
 		var stream = _namer.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
 		conn.AppendToStream(stream, ExpectedVersion.Any, null, _serializer.Serialize(new ListenerTestEvent()));
@@ -63,7 +63,7 @@ public sealed class when_disposing_a_queued_stream_listener {
 
 	[Fact]
 	public void a_started_listener_is_not_disposed() {
-		var conn = new MockStreamStoreConnection(nameof(when_disposing_a_queued_stream_listener));
+		var conn = StreamStoreTestHost.CreateConnection(nameof(when_disposing_a_queued_stream_listener));
 		conn.Connect();
 		var stream = _namer.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
 		conn.AppendToStream(stream, ExpectedVersion.Any, null, _serializer.Serialize(new ListenerTestEvent()));
@@ -80,7 +80,7 @@ public sealed class when_disposing_a_queued_stream_listener {
 	/// </summary>
 	[Fact]
 	public void stopping_a_listener_does_not_report_it_as_disposed() {
-		var conn = new MockStreamStoreConnection(nameof(when_disposing_a_queued_stream_listener));
+		var conn = StreamStoreTestHost.CreateConnection(nameof(when_disposing_a_queued_stream_listener));
 		conn.Connect();
 		var stream = _namer.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
 		conn.AppendToStream(stream, ExpectedVersion.Any, null, _serializer.Serialize(new ListenerTestEvent()));

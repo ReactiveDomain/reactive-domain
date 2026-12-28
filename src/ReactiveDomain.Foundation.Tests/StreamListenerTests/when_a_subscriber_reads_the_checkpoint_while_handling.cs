@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
 using ReactiveDomain.Testing;
@@ -13,7 +14,7 @@ namespace ReactiveDomain.Foundation.Tests.StreamListenerTests;
 // snapshot taken from a handler would name an event whose own handling had not finished.
 // ReSharper disable once InconsistentNaming
 public sealed class when_a_subscriber_reads_the_checkpoint_while_handling : IDisposable {
-	private readonly MockStreamStoreConnection _conn;
+	private readonly GrpcConnectionWrapper _conn;
 	private readonly JsonMessageSerializer _serializer = new();
 	private readonly string _stream = $"checkpointOrderTest-{Guid.NewGuid():N}";
 	private readonly StreamListener _listener;
@@ -22,7 +23,7 @@ public sealed class when_a_subscriber_reads_the_checkpoint_while_handling : IDis
 	private readonly List<long?> _seenWhileHandling = [];
 
 	public when_a_subscriber_reads_the_checkpoint_while_handling() {
-		_conn = new MockStreamStoreConnection(nameof(when_a_subscriber_reads_the_checkpoint_while_handling));
+		_conn = StreamStoreTestHost.CreateConnection(nameof(when_a_subscriber_reads_the_checkpoint_while_handling));
 		_conn.Connect();
 		for (var i = 0; i < 4; i++) {
 			_conn.AppendToStream(_stream, ExpectedVersion.Any, null, _serializer.Serialize(new OrderTestEvent()));

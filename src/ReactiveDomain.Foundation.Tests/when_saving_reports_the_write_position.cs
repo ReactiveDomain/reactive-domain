@@ -53,18 +53,25 @@ public sealed class when_saving_reports_the_write_position : IClassFixture<Strea
 	}
 
 	[Fact]
-	public void position_is_the_one_the_store_recorded_for_the_last_event_written() {
+	public void position_names_a_cut_between_this_write_and_the_next() {
 		var agg = new TestWoftamAggregate(Guid.NewGuid());
 		agg.ProduceEvents(3);
 
 		var checkpoint = _repo.Save(agg);
 
+		// At or after the write's last event: a store may report the write as a whole, which sits
+		// past the batch's last event, and a Position supports comparison only.
 		var tail = _conn.ReadStreamBackward(StreamOf(agg), -1, 1);
-		Assert.NotNull(tail);
 		var last = Assert.Single(tail.Events);
 		Assert.Equal(checkpoint.Version, last.EventNumber);
 		Assert.NotNull(last.Position);
-		Assert.Equal(last.Position, checkpoint.Position);
+		Assert.True(last.Position!.Value <= checkpoint.Position!.Value);
+
+		// And before anything written later, so the checkpoint cuts the log between the two writes.
+		agg.ProduceEvents(1);
+		_repo.Save(agg);
+		var next = Assert.Single(_conn.ReadStreamBackward(StreamOf(agg), -1, 1).Events);
+		Assert.True(checkpoint.Position!.Value < next.Position!.Value);
 	}
 
 	[Fact]

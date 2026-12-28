@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Testing;
 using ReactiveDomain.Testing.EventStore;
 using Xunit;
@@ -15,11 +16,11 @@ namespace ReactiveDomain.Foundation.Tests.StreamListenerTests;
 /// </remarks>
 // ReSharper disable once InconsistentNaming
 public sealed class when_releasing_a_delivery_hold : IDisposable {
-	private readonly MockStreamStoreConnection _conn;
+	private readonly GrpcConnectionWrapper _conn;
 	private readonly StreamListener _listener;
 
 	public when_releasing_a_delivery_hold() {
-		_conn = new MockStreamStoreConnection(nameof(when_releasing_a_delivery_hold));
+		_conn = StreamStoreTestHost.CreateConnection(nameof(when_releasing_a_delivery_hold));
 		_conn.Connect();
 		_listener = new StreamListener(
 			nameof(when_releasing_a_delivery_hold),

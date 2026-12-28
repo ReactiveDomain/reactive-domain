@@ -10,7 +10,7 @@ namespace ReactiveDomain.Foundation.Tests;
 /// <summary>Covers reading and listening over a store whose blocking members throw, so nothing here can fall back to them.</summary>
 // ReSharper disable once InconsistentNaming
 public sealed class when_starting_without_blocking : IDisposable {
-	private readonly MockStreamStoreConnection _store = new(nameof(when_starting_without_blocking));
+	private readonly DroppableConnection _store = new(nameof(when_starting_without_blocking));
 	private readonly AwaitedOnlyConnection _conn;
 	private readonly ConfiguredConnection _configured;
 	private readonly JsonMessageSerializer _serializer = new();

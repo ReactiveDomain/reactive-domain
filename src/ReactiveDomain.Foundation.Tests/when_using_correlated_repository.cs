@@ -1,4 +1,5 @@
-﻿using ReactiveDomain.Messaging;
+﻿using ReactiveDomain.EventStore;
+using ReactiveDomain.Messaging;
 using ReactiveDomain.Testing.EventStore;
 using ReactiveDomain.Util;
 using Xunit;
@@ -10,12 +11,12 @@ public sealed class when_using_correlated_repository {
 	private readonly StreamStoreRepository _plainRepo;
 	private readonly CorrelatedStreamStoreRepository _correlatedRepo;
 	private readonly Guid _accountId = Guid.NewGuid();
-	private readonly MockStreamStoreConnection _mockStore;
+	private readonly GrpcConnectionWrapper _mockStore;
 	private readonly JsonMessageSerializer _serializer = new();
 	private readonly string _streamName;
 
 	public when_using_correlated_repository() {
-		_mockStore = new MockStreamStoreConnection("testRepo");
+		_mockStore = StreamStoreTestHost.CreateConnection("testRepo");
 		_mockStore.Connect();
 		var namer = new PrefixedCamelCaseStreamNameBuilder();
 		_streamName = namer.GenerateForAggregate(typeof(Account), _accountId);

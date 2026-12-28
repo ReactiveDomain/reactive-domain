@@ -148,11 +148,16 @@ public sealed class when_buffering_writes_until_live : IClassFixture<StreamStore
 		Assert.Empty(rm.Flushes);
 
 		handlerGate.Set();
-		AssertEx.IsOrBecomesTrue(() => rm.Flushes.Count == 3, TestTimeouts.ThrottleWaitFor);
+		AssertEx.IsOrBecomesTrue(() => rm.Flushes.Sum(f => f.Rows.Count) == 5, TestTimeouts.ThrottleWaitFor);
 
-		// Two at the limit, twice, with more waiting each time; then the last once nothing is.
-		Assert.Equal([1, 3, 4], rm.Flushes.Select(f => f.Checkpoints.Single().Version));
-		Assert.Equal([2, 2, 1], rm.Flushes.Select(f => f.Rows.Count));
+		// Where the boundaries fall follows queue timing, but every flush stays at or under the
+		// limit and names the last event it covers — never the delivered head.
+		long covered = 0;
+		foreach (var flush in rm.Flushes) {
+			Assert.InRange(flush.Rows.Count, 1, 2);
+			covered += flush.Rows.Count;
+			Assert.Equal(covered - 1, flush.Checkpoints.Single().Version!.Value);
+		}
 	}
 
 	[Fact]
@@ -290,7 +295,9 @@ public sealed class when_buffering_writes_until_live : IClassFixture<StreamStore
 			() => rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor));
 		Assert.Equal("store down", thrown.Message);
 		await Assert.ThrowsAsync<IOException>(() => once.WaitAsync(TestTimeouts.ThrottleWaitFor));
-		Assert.Equal(4, rm.FlushAttempts);
+		// The attempt and its three retries spend the transition's budget; the once fence may add
+		// one attempt of its own on the way to its fault. Nothing retries past that.
+		Assert.InRange(rm.FlushAttempts, 4, 5);
 		Assert.Empty(rm.Flushes);
 	}
 

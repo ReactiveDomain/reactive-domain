@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Messaging.Bus;
 using ReactiveDomain.Testing;
@@ -12,7 +13,7 @@ namespace ReactiveDomain.Foundation.Tests.StreamListenerTests;
 // does, which is what these do.
 // ReSharper disable once InconsistentNaming
 public sealed class when_holding_delivery_mid_flight : IDisposable {
-	private readonly MockStreamStoreConnection _conn;
+	private readonly GrpcConnectionWrapper _conn;
 	private readonly JsonMessageSerializer _serializer = new();
 	private readonly string _stream = $"midFlightTest-{Guid.NewGuid():N}";
 	private readonly ManualResetEventSlim _publishing = new(false);
@@ -20,7 +21,7 @@ public sealed class when_holding_delivery_mid_flight : IDisposable {
 	private readonly List<IListener> _listeners = [];
 
 	public when_holding_delivery_mid_flight() {
-		_conn = new MockStreamStoreConnection(nameof(when_holding_delivery_mid_flight));
+		_conn = StreamStoreTestHost.CreateConnection(nameof(when_holding_delivery_mid_flight));
 		_conn.Connect();
 	}
 

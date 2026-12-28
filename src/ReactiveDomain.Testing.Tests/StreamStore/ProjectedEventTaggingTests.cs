@@ -7,9 +7,9 @@ namespace ReactiveDomain.Testing.Tests.StreamStore;
 
 /// <summary>
 /// Pins the $all delivery mapping of EventStoreConnectionWrapper: link-resolved deliveries are
-/// tagged ProjectedEvent with the same field semantics as MockStreamStoreConnection's emulated
-/// projection copies. ClientAPI's RecordedEvent/ResolvedEvent have internal constructors, so the
-/// inputs are built via reflection.
+/// tagged ProjectedEvent with the same field semantics as GrpcConnectionWrapper's — see
+/// GrpcConnectionWrapperMappingTests. ClientAPI's RecordedEvent/ResolvedEvent have internal
+/// constructors, so the inputs are built via reflection.
 /// </summary>
 public sealed class ProjectedEventTaggingTests {
 	private static ES.RecordedEvent MakeEsEvent(string stream, long number, string type, Guid id) {
