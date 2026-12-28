@@ -891,6 +891,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 	}
 
 	/// <inheritdoc cref="IStreamStoreConnection"/>
+	/// <exception cref="StreamDeletedExceptionRD">The stream is hard-deleted.</exception>
 	public void DeleteStream(string stream, long expectedVersion, UserCredentialsRD? credentials = null) {
 		RejectPerCallCredentials(credentials);
 		try {
@@ -899,10 +900,13 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		} catch (KurrentDB.Client.WrongExpectedVersionException ex) {
 			throw new WrongExpectedVersionExceptionRD(stream, (int)ex.ActualStreamState.ToInt64(), (int)expectedVersion,
 				ex);
+		} catch (KurrentDB.Client.StreamDeletedException ex) {
+			throw new StreamDeletedExceptionRD(new StreamName(stream), ex);
 		}
 	}
 
 	/// <inheritdoc cref="IStreamStoreConnection"/>
+	/// <exception cref="StreamDeletedExceptionRD">The stream is hard-deleted.</exception>
 	public void HardDeleteStream(string stream, long expectedVersion, UserCredentialsRD? credentials = null) {
 		RejectPerCallCredentials(credentials);
 		try {
@@ -911,15 +915,19 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		} catch (KurrentDB.Client.WrongExpectedVersionException ex) {
 			throw new WrongExpectedVersionExceptionRD(stream, (int)ex.ActualStreamState.ToInt64(), (int)expectedVersion,
 				ex);
+		} catch (KurrentDB.Client.StreamDeletedException ex) {
+			throw new StreamDeletedExceptionRD(new StreamName(stream), ex);
 		}
 	}
 
 	/// <inheritdoc/>
+	/// <exception cref="StreamDeletedExceptionRD">The stream is hard-deleted.</exception>
 	public Task DeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
 		DeleteAsync(stream, expectedVersion, cancellationToken, (state, token) =>
 			_client.DeleteAsync(stream, state, cancellationToken: token));
 
 	/// <inheritdoc/>
+	/// <exception cref="StreamDeletedExceptionRD">The stream is hard-deleted.</exception>
 	public Task HardDeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default) =>
 		DeleteAsync(stream, expectedVersion, cancellationToken, (state, token) =>
 			_client.TombstoneAsync(stream, state, cancellationToken: token));
@@ -932,6 +940,8 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		} catch (KurrentDB.Client.WrongExpectedVersionException ex) {
 			throw new WrongExpectedVersionExceptionRD(stream, (int)ex.ActualStreamState.ToInt64(), (int)expectedVersion,
 				ex);
+		} catch (KurrentDB.Client.StreamDeletedException ex) {
+			throw new StreamDeletedExceptionRD(new StreamName(stream), ex);
 		} catch (Exception ex) when (IsCancellation(ex, cancellationToken)) {
 			throw new OperationCanceledException(ex.Message, ex, cancellationToken);
 		}
