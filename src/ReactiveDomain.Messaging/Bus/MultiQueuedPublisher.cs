@@ -234,7 +234,9 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 			else
 				Publish(command);
 		} catch (Exception ex) {
-			tcs.SetResult(command.Fail(ex));
+			// Not tcs.SetResult: completing the source around the tracker strands the tracker in the
+			// manager's pending list, and the later timeouts cannot cancel an already-completed source.
+			_manager.Handle(command.Fail(ex));
 			throw;
 		}
 		return tcs;
