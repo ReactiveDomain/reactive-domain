@@ -37,6 +37,8 @@ namespace ReactiveDomain.EventStore;
 /// implements.</para>
 /// </remarks>
 public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamStoreConnectionAsync {
+	private const int ReadAttempts = 2;
+
 	private readonly KurrentDBClient _client;
 	private readonly string? _partition;
 	private readonly ILogger _logger;
@@ -167,6 +169,23 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 	/// <inheritdoc cref="IStreamStoreConnection"/>
 	public string ConnectionName { get; }
 
+	/// <summary>How long a read waits for the store to send something before giving up. Defaults to 30 seconds.</summary>
+	/// <remarks>
+	/// The wait starts again with each event, so a long read that keeps moving is never cut off. A read that gives up
+	/// is tried once more, and then throws <see cref="TimeoutException"/>. Subscriptions are not affected.
+	/// Use <see cref="Timeout.InfiniteTimeSpan"/> to wait forever.
+	/// </remarks>
+	/// <exception cref="ArgumentOutOfRangeException">The value is zero, or negative and not infinite.</exception>
+	public TimeSpan ReadTimeout {
+		get;
+		init {
+			if (value != Timeout.InfiniteTimeSpan) {
+				ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(value, TimeSpan.Zero);
+			}
+			field = value;
+		}
+	} = TimeSpan.FromSeconds(30);
+
 	private IDisposable TrackSubscription(CancellationTokenSource cts) {
 		var subscription = new SubscriptionDisposable(cts);
 		lock (_subscriptionsLock) {
@@ -280,13 +299,8 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		ValidateForwardRead(start, count);
 
 		try {
-			var read = new StreamRead(_partition);
-			foreach (var message in _client.ReadStreamAsync(Direction.Forwards, stream, new EsdbStreamPosition((ulong)start),
-							 count, resolveLinkTos: true).Messages
-						 .ToBlockingEnumerable()) {
-				read.Add(message);
-			}
-
+			var read = ReadAsync(Direction.Forwards, stream, new EsdbStreamPosition((ulong)start), count,
+				CancellationToken.None).GetAwaiter().GetResult();
 			return read.ToForwardSlice(stream, start, read.LacksLastEventNumber ? TryGetLastEventNumber(stream) : null);
 		} catch (KurrentDB.Client.StreamDeletedException) {
 			return new StreamDeletedSlice(stream);
@@ -317,13 +331,8 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		ValidateBackwardRead(start, count);
 
 		try {
-			var read = new StreamRead(_partition);
-			foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, ToBackwardStart(start),
-							 count, resolveLinkTos: true).Messages
-						 .ToBlockingEnumerable()) {
-				read.Add(message);
-			}
-
+			var read = ReadAsync(Direction.Backwards, stream, ToBackwardStart(start), count,
+				CancellationToken.None).GetAwaiter().GetResult();
 			return read.ToBackwardSlice(stream, start, count,
 				read.LacksLastEventNumber ? TryGetLastEventNumber(stream) : null);
 		} catch (KurrentDB.Client.StreamDeletedException) {
@@ -349,14 +358,37 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 	}
 
 	private async Task<StreamRead> ReadAsync(Direction direction, string stream, EsdbStreamPosition from, long count,
-		CancellationToken cancellationToken) {
-		cancellationToken.ThrowIfCancellationRequested();
-		var read = new StreamRead(_partition);
-		await foreach (var message in _client.ReadStreamAsync(direction, stream, from, count, resolveLinkTos: true,
-						   cancellationToken: cancellationToken).Messages.ConfigureAwait(false)) {
-			read.Add(message);
+		CancellationToken cancellationToken, bool resolveLinkTos = true) {
+		for (var attempt = 1; attempt <= ReadAttempts; attempt++) {
+			var read = await TryReadAsync(direction, stream, from, count, resolveLinkTos, cancellationToken)
+				.ConfigureAwait(false);
+			if (read is not null) {
+				return read;
+			}
+			_logger.Error("Read of {0} on {1} received nothing for {2} (attempt {3} of {4}).", stream, ConnectionName,
+				ReadTimeout, attempt, ReadAttempts);
 		}
-		return read;
+		throw new TimeoutException(
+			$"Read of {stream} received nothing for {ReadTimeout}, on each of {ReadAttempts} attempts.");
+	}
+
+	/// <summary>Reads once, or returns null if the store went quiet for <see cref="ReadTimeout"/>.</summary>
+	private async Task<StreamRead?> TryReadAsync(Direction direction, string stream, EsdbStreamPosition from, long count,
+		bool resolveLinkTos, CancellationToken cancellationToken) {
+		cancellationToken.ThrowIfCancellationRequested();
+		using var quiet = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+		quiet.CancelAfter(ReadTimeout);
+		var read = new StreamRead(_partition);
+		try {
+			await foreach (var message in _client.ReadStreamAsync(direction, stream, from, count,
+							   resolveLinkTos: resolveLinkTos, cancellationToken: quiet.Token).Messages.ConfigureAwait(false)) {
+				quiet.CancelAfter(ReadTimeout);
+				read.Add(message);
+			}
+			return read;
+		} catch (Exception ex) when (!cancellationToken.IsCancellationRequested && IsCancellation(ex, quiet.Token)) {
+			return null;
+		}
 	}
 
 	private static void ValidateForwardRead(long start, long count) {
@@ -372,39 +404,12 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 	private static EsdbStreamPosition ToBackwardStart(long start) =>
 		start < 0 ? EsdbStreamPosition.End : new EsdbStreamPosition((ulong)start);
 
-	private long? TryGetLastEventNumber(string stream) {
-		foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, EsdbStreamPosition.End, 1,
-						 resolveLinkTos: false).Messages.ToBlockingEnumerable()) {
-			switch (message) {
-				case StreamMessage.NotFound:
-					return null;
-				case StreamMessage.Event(var resolvedEvent):
-					return EventNumberOrNull(resolvedEvent);
-			}
-		}
+	private long? TryGetLastEventNumber(string stream) =>
+		TryGetLastEventNumberAsync(stream, CancellationToken.None).GetAwaiter().GetResult();
 
-		return null;
-	}
-
-	private async Task<long?> TryGetLastEventNumberAsync(string stream, CancellationToken cancellationToken) {
-		await foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, EsdbStreamPosition.End, 1,
-						   resolveLinkTos: false, cancellationToken: cancellationToken).Messages.ConfigureAwait(false)) {
-			switch (message) {
-				case StreamMessage.NotFound:
-					return null;
-				case StreamMessage.Event(var resolvedEvent):
-					return EventNumberOrNull(resolvedEvent);
-			}
-		}
-
-		return null;
-	}
-
-	private static long? EventNumberOrNull(ResolvedEvent resolvedEvent) {
-		// KurrentDB annotates Event as non-null, but it can be null for deleted/scavenged links.
-		EventRecord? evt = resolvedEvent.Event;
-		return evt?.EventNumber.ToInt64();
-	}
+	private async Task<long?> TryGetLastEventNumberAsync(string stream, CancellationToken cancellationToken) =>
+		(await ReadAsync(Direction.Backwards, stream, EsdbStreamPosition.End, 1, cancellationToken, resolveLinkTos: false)
+			.ConfigureAwait(false)).FirstEventNumber;
 
 	/// <summary>Collects one read's messages and turns them into a slice.</summary>
 	private sealed class StreamRead(string? partition) {
@@ -414,6 +419,8 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 
 		/// <summary>True when the read said nothing about where the stream ends, so the caller must look it up.</summary>
 		public bool LacksLastEventNumber => !_notFound && _events.Count == 0 && _lastEventNumber < 0;
+
+		public long? FirstEventNumber => _events.Count > 0 ? _events[0].EventNumber : null;
 
 		public void Add(StreamMessage message) {
 			switch (message) {
