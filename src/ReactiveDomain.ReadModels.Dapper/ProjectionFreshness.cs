@@ -26,8 +26,7 @@ public sealed class ProjectionFreshness {
 	/// <summary>True when <paramref name="projection"/>'s saved checkpoints have reached the end of every category given.</summary>
 	/// <remarks>
 	/// <para>The ends are read after the call began, so a true answer covers everything committed before any earlier moment.</para>
-	/// <para>Checkpoints are saved only with rows, so this stays false while a category's last event is one the
-	/// projection recorded no change for, until a later event changes a row.</para>
+	/// <para>A projection saves the checkpoint of an event it ignores too, so the answer turns true however a category ends.</para>
 	/// </remarks>
 	/// <exception cref="ArgumentException"><paramref name="categories"/> is empty, which would answer true having compared nothing.</exception>
 	public bool CaughtUp(string projection, params Type[] categories) {

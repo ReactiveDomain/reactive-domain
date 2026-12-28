@@ -301,6 +301,12 @@ public abstract class ReadModelBase :
 	internal virtual void AfterDispatch() { }
 
 	/// <summary>
+	/// Runs on the dequeuing thread after every message this model takes off its queue, its own
+	/// bookkeeping included, so the last message of a burst is always followed by one.
+	/// </summary>
+	internal virtual void AfterDequeue() { }
+
+	/// <summary>
 	/// Runs after the listeners are disposed and the queue has drained, while the queue thread is
 	/// still running, so a snapshot can be taken against applied state before the pump is joined.
 	/// </summary>
@@ -574,6 +580,7 @@ public abstract class ReadModelBase :
 		ReleaseWaitingForRoom();
 		try {
 			Route(message);
+			AfterDequeue();
 		} finally {
 			_dequeuing = outer;
 		}

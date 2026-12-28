@@ -197,6 +197,28 @@ public abstract class when_projecting_counts : IDisposable {
 	}
 
 	[SkippableFact]
+	public void a_live_projection_is_caught_up_after_an_event_it_ignores() {
+		var freshness = new ProjectionFreshness(H.Connection, H.Db);
+		var thing = H.Count();
+		H.CatchUp(H.Start(new CountsRM(H.Connection, H.Db)));
+
+		H.Note(thing);
+
+		Harness.Eventually(() => freshness.CaughtUp(nameof(CountsRM), typeof(ThingAgg)), "the ignored event's checkpoint was not saved");
+	}
+
+	[SkippableFact]
+	public void a_projection_is_caught_up_when_the_history_it_read_ends_in_an_event_it_ignores() {
+		var freshness = new ProjectionFreshness(H.Connection, H.Db);
+		H.Note(H.Count());
+
+		H.Start(new CountsRM(H.Connection, H.Db));
+
+		// Asserted directly: StartAsync completes after the transition's write.
+		Assert.True(freshness.CaughtUp(nameof(CountsRM), typeof(ThingAgg)));
+	}
+
+	[SkippableFact]
 	public void freshness_over_no_categories_is_refused_rather_than_answered() =>
 		Assert.Throws<ArgumentException>(() => new ProjectionFreshness(H.Connection, H.Db).CaughtUp(nameof(CountsRM)));
 }
