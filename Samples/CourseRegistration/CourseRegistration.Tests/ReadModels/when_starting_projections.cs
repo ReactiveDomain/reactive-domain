@@ -33,6 +33,19 @@ public sealed class when_starting_projections : IDisposable {
 	}
 
 	[Fact]
+	public async Task a_reader_is_not_started_over_the_partial_table_of_an_owner_that_stopped() {
+		_h.Offer(title: "boom");
+		var reader = Own(new SectionCountRM(_h.Connection, _h.Db));
+		var owner = Own(new ExplodingCatalogRM(_h.Connection, _h.Db, explodeOn: "boom"));
+
+		var refused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+			ProjectionStartup.StartAllAsync([reader, owner]).WaitAsync(ReactiveDomain.Testing.TestTimeouts.ThrottleWaitFor));
+
+		Assert.Same(owner.Fault, refused.InnerException);
+		Assert.Equal(-1, reader.SectionsAtLoad);
+	}
+
+	[Fact]
 	public void two_projections_owning_one_table_are_refused_before_either_starts() {
 		var first = Own(new SectionCatalogRM(_h.Connection, _h.Db));
 		var second = Own(new SectionCatalogRM(_h.Connection, _h.Db));

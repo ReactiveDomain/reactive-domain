@@ -23,7 +23,7 @@ public sealed class SectionQueries {
 	/// <summary>Finds a section by its catalog name, e.g. <c>2026FA chem 101 section 2</c>, ignoring the course code's case.</summary>
 	public SectionRow? Find(string term, string courseCode, int sectionNumber) =>
 		_sections.FindOne(
-			Match.Eq("term", term),
+			Match.Eq("term", TermCode(term)),
 			Match.IgnoringCase("course_code", courseCode),
 			Match.Eq("section_number", sectionNumber));
 
@@ -36,10 +36,11 @@ public sealed class SectionQueries {
 
 	/// <summary>The filter <see cref="Search"/> applies: SQL for Postgres, the same rule as a predicate for memory.</summary>
 	public static RowFilter<SectionRow> Filter(SectionSearch search) {
+		var term = TermCode(search.Term);
 		var filter = new RowFilter<SectionRow>(
 			"term = @Term AND NOT is_cancelled",
-			new Dictionary<string, object?> { ["Term"] = search.Term },
-			r => r.Term == search.Term && !r.IsCancelled);
+			new Dictionary<string, object?> { ["Term"] = term },
+			r => r.Term == term && !r.IsCancelled);
 
 		if (search.Department is { } department) {
 			filter = filter.And(new RowFilter<SectionRow>(
@@ -74,6 +75,9 @@ public sealed class SectionQueries {
 
 		return filter;
 	}
+
+	/// <summary>A term as rows hold it: the domain upper-cases the code before any event carries it.</summary>
+	internal static string TermCode(string term) => term.Trim().ToUpperInvariant();
 }
 
 /// <summary>Reads for a student's timetable and a section's roster.</summary>
@@ -107,5 +111,5 @@ public sealed class TimetableQueries {
 
 	/// <summary>The schedules in a term whose add/drop is still open.</summary>
 	public IReadOnlyList<ScheduleRow> OpenSchedules(string term) =>
-		_schedules.FindBy(Match.Eq("term", term), Match.Eq("is_closed", false));
+		_schedules.FindBy(Match.Eq("term", SectionQueries.TermCode(term)), Match.Eq("is_closed", false));
 }

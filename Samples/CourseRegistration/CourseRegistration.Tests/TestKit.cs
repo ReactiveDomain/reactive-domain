@@ -109,16 +109,18 @@ internal sealed class Harness : IDisposable {
 	/// it started has finished, and finishing it wrote nothing it has yet to see.
 	/// </summary>
 	public void Settle() => AssertEx.IsOrBecomesTrue(
-		() => Process!.Idle && Bus.Idle && CaughtUp(Process) && Process.Open == (0, 0, 0),
+		() => CaughtUp(Process!) && Process!.Open == (0, 0, 0),
 		TestTimeouts.ThrottleWaitFor, "the registration process did not settle");
 
 	/// <summary>Waits until <paramref name="model"/> has applied every event in both categories.</summary>
 	public void CatchUp(ReadModelBase model) =>
-		AssertEx.IsOrBecomesTrue(() => model.Idle && CaughtUp(model), TestTimeouts.ThrottleWaitFor, $"{model.GetType().Name} did not catch up");
+		AssertEx.IsOrBecomesTrue(() => CaughtUp(model), TestTimeouts.ThrottleWaitFor, $"{model.GetType().Name} did not catch up");
 
 	private bool CaughtUp(ReadModelBase model) {
 		var delivered = model.GetCheckpoint().ToDictionary(c => c.StreamName, c => c.Version ?? -1);
-		return delivered.All(c => c.Value == LastEventIn(c.Key));
+		// Delivered means queued, not applied, and Idle can still read true with work queued. The callback
+		// runs behind everything delivered, so once it has, all of it is applied and flushed.
+		return delivered.All(c => c.Value == LastEventIn(c.Key)) && model.OnceLive(() => { }).Wait(TestTimeouts.ThrottleWaitFor);
 	}
 
 	private long LastEventIn(string stream) {

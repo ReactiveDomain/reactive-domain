@@ -115,7 +115,7 @@ public interface IProjectionWriters {
 
 /// <summary>The projection was claimed by another writer; see <see cref="IProjectionWriters"/>.</summary>
 public sealed class FencedWriterException(string projection)
-	: InvalidOperationException($"Another instance claimed {projection}; this writer keeps nothing more.");
+	: InvalidOperationException($"{projection} was claimed by another instance or reset; this writer keeps nothing more.");
 
 /// <summary>The read-side database: its tables, its checkpoints, and transactions over both.</summary>
 public interface IProjectionDb {

@@ -85,6 +85,7 @@ public sealed record JobRun(string ClaimedBy, bool Completed);
 /// Runs of scheduled jobs. One instance holds each window at a time, however many try; a claim that
 /// is not completed within its lease can be taken over, so a crashed instance does not lose the window.
 /// </summary>
+/// <remarks>A window is an instant: the same one given in two UTC offsets is one window.</remarks>
 public sealed class JobClaims {
 	private readonly NpgsqlDataSource _dataSource;
 
@@ -112,7 +113,7 @@ public sealed class JobClaims {
 				claimed_at = EXCLUDED.claimed_at,
 				lease_until = EXCLUDED.lease_until
 			WHERE job_runs.completed_at IS NULL AND job_runs.lease_until < clock_timestamp()
-			""", new { job, windowStart, instance, lease }) == 1;
+			""", new { job, windowStart = windowStart.ToUniversalTime(), instance, lease }) == 1;
 	}
 
 	/// <summary>Marks the run finished. Only the instance holding the claim can.</summary>
@@ -122,7 +123,7 @@ public sealed class JobClaims {
 		return connection.Execute("""
 			UPDATE job_runs SET completed_at = now()
 			WHERE job_name = @job AND window_start = @windowStart AND claimed_by = @instance AND completed_at IS NULL
-			""", new { job, windowStart, instance }) == 1;
+			""", new { job, windowStart = windowStart.ToUniversalTime(), instance }) == 1;
 	}
 
 	/// <summary>Who claimed the window, and whether it finished; null when nobody has.</summary>
@@ -131,6 +132,6 @@ public sealed class JobClaims {
 		return connection.QuerySingleOrDefault<JobRun>("""
 			SELECT claimed_by AS ClaimedBy, completed_at IS NOT NULL AS Completed
 			FROM job_runs WHERE job_name = @job AND window_start = @windowStart
-			""", new { job, windowStart });
+			""", new { job, windowStart = windowStart.ToUniversalTime() });
 	}
 }

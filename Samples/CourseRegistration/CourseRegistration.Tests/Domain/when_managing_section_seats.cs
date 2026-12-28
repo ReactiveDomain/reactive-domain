@@ -89,13 +89,40 @@ public sealed class when_managing_section_seats {
 		var section = Section(capacity: 1);
 		var schedule = Guid.NewGuid();
 		section.Reserve(schedule);
-		section.Take();
+		var reservation = section.Take().OfType<SeatReserved>().Single().ReservationId;
 
-		section.Release(schedule);
-		section.Release(schedule);
+		section.Release(schedule, reservation);
+		section.Release(schedule, reservation);
 
 		Assert.IsType<SeatReleased>(Assert.Single(section.TakeEvents()));
 		Assert.Equal(0, section.SeatsHeld);
+	}
+
+	[Fact]
+	public void a_late_release_of_an_old_reservation_leaves_the_new_seat_held() {
+		var section = Section(capacity: 1);
+		var schedule = Guid.NewGuid();
+		section.Reserve(schedule);
+		var old = section.Take().OfType<SeatReserved>().Single().ReservationId;
+		section.Release(schedule, old);
+		section.Reserve(schedule);
+		section.Take();
+
+		section.Release(schedule, old);
+
+		Assert.Empty(section.TakeEvents());
+		Assert.Equal(1, section.SeatsHeld);
+	}
+
+	[Fact]
+	public void replacing_one_of_two_identical_meetings_is_a_change() {
+		var monday = Times.MonWed9[0];
+		var section = Section(meetings: [monday, monday]);
+		section.Take();
+
+		section.Reschedule([monday, Times.Fri15[0]]);
+
+		Assert.IsType<SectionRescheduled>(Assert.Single(section.TakeEvents()));
 	}
 
 	[Fact]
@@ -152,10 +179,11 @@ public sealed class when_managing_section_seats {
 		var released = Guid.NewGuid();
 		section.Reserve(kept);
 		section.Reserve(released);
-		section.Release(released);
+		var events = section.Take();
+		section.Release(released, events.OfType<SeatReserved>().Single(e => e.ScheduleId == released).ReservationId);
 		section.ChangeCapacity(3);
 
-		var restored = Rehydrate<SectionAgg>(section.TakeEvents());
+		var restored = Rehydrate<SectionAgg>(events.Concat(section.TakeEvents()));
 		restored.Source = Source();
 
 		Assert.Equal(section.Id, restored.Id);

@@ -124,7 +124,7 @@ public sealed class RegistrationSvc :
 
 	/// <summary>Gives a seat back to its section.</summary>
 	public CommandResponse Handle(ReleaseSeat cmd) =>
-		Change<SectionAgg>(cmd, cmd.SectionId, s => s.Release(cmd.ScheduleId));
+		Change<SectionAgg>(cmd, cmd.SectionId, s => s.Release(cmd.ScheduleId, cmd.ReservationId));
 
 	/// <summary>Takes a cancelled section off a schedule.</summary>
 	public CommandResponse Handle(RemoveCancelledCourse cmd) =>

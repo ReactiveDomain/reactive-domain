@@ -36,7 +36,8 @@ delay is sent again, whatever happened to the command. Give it a dispatcher with
 queue; with none, RD runs the handler on the sending thread. After a restart it replays without
 sending anything, then resends whatever is still open. Resending means a command can reach the
 schedule twice, so each reservation carries an id the schedule answers at most once: a duplicate
-raises neither a second add nor a second rejection.
+raises neither a second add nor a second rejection. A release names that id too, so a late duplicate
+cannot give away the seat of a student who has since registered again.
 
 ## Where each Dapper usage is
 
@@ -52,14 +53,14 @@ raises neither a second add nor a second rejection.
 | A handler that throws stops the projection: its buffered work is dropped, nothing later is applied, and the checkpoint stays at the last written event | `ProjectionRM` (`EventStream`, `Fault`) | `a_handler_that_throws_while_live_…`, `a_handler_that_throws_while_catching_up_…` |
 | Multi-stream projection: one checkpoint per category, no cross-stream ordering assumed, one-to-many fan-out | `StudentTimetableRM.cs` | `the_timetable_saves_a_checkpoint_…`, `caught_up_from_scratch_…`, `rescheduling_a_section_…` |
 | Ownership: `[OwnedTables]` and `[ReadsTables]` declare each projection's tables; an `IRowStore` only for owned ones, `IReadOnlyRowStore` for the rest | `ProjectionRM.OwnTable`/`ReadTable`, `Queries.cs` | `writing_or_reading_an_undeclared_table_…`, `two_projections_owning_one_table_…` |
-| Start order: a projection starts once the owners of the tables it reads are live; missing owners and cycles are refused before anything starts | `ProjectionStartup` | `a_reader_starts_only_once_the_owner_…`, `projections_reading_each_other_in_a_cycle_…` |
+| Start order: a projection starts once the owners of the tables it reads are live; missing owners and cycles are refused before anything starts, and an owner that stopped keeps its readers from starting | `ProjectionStartup` | `a_reader_starts_only_once_the_owner_…`, `projections_reading_each_other_in_a_cycle_…` |
 | Natural keys: case-insensitive lookup served by a `UNIQUE (UPPER(col))` index; `FindOne` throws on two matches | `ProjectionSchema.cs`, `SectionQueries.Find` | `the_natural_key_index_refuses_…`, `two_rows_on_one_natural_key_…` |
 | `= ANY(@Values)` with a typed array | `PostgresRowStore.FindIn` | `finding_by_many_values_…` |
 | Reads see committed rows only, in both stores; inside a transaction, the scoped `Get` sees its own writes | `IRowStore.Get(scope, key)`, `InMemoryProjectionDb` | `a_plain_read_sees_committed_rows_…`, `a_scoped_read_sees_…` |
 | Every generated identifier is quoted, so a keyword name (`order`, `user`) or an acronym (`URLPath` → `url_path`) is just a name | `RowMap`, `PostgresRowStore` | `when_naming_columns` (both halves) |
 | Array columns (`INTEGER[]`, `UUID[]`) with GIN indexes: overlap (`&&`) and membership (`@x = ANY(col)`) | `SectionRow.MeetingDays`, `ScheduleRow.SectionIds`, `SectionQueries.Filter`, `TimetableQueries.SchedulesWith` | `array_columns_round_trip_…`, `avoided_days_drop_…`, `the_schedules_with_a_section_…` |
 | Schema evolution: tables created in their first shape, then `ADD COLUMN IF NOT EXISTS` steps with backfills, so an existing database upgrades in place | `ProjectionSchema.cs` | `a_first_release_database_upgrades_in_place_…` |
-| Rebuilds: a reset key empties projection tables and checkpoints once, claimed in the same transaction so one instance does it; or one projection alone | `ProjectionReset` | `a_reset_key_rebuilds_the_projections_once_…`, `instances_starting_together_…`, `rebuilding_one_projection_…` |
+| Rebuilds: a reset key empties projection tables and checkpoints once, claimed in the same transaction so one instance does it, and taking the writer claims so an instance still running stops; or one projection alone | `ProjectionReset` | `a_reset_key_rebuilds_the_projections_once_…`, `instances_starting_together_…`, `rebuilding_one_projection_…` |
 | One filter written as SQL plus a matching predicate, paged with a stable order (`COLLATE "C"`, key last) | `RowFilter`, `SectionQueries.Filter` | `when_searching_sections` (both stores), `a_page_sorts_text_by_code_point_…` |
 | Idempotent ledgers: `INSERT … ON CONFLICT DO NOTHING` decides alone (no check-then-insert) | `ReminderLedger`, `CommandAuditLog` | `racing_recorders_send_one_reminder`, `the_audit_log_traces_…` |
 | Command audit with correlation and causation, `jsonb` body; an audit outage does not stop commands | `CommandAuditLog`, `AuditingCommandPublisher` | `the_audit_log_traces_…`, `a_command_is_sent_even_when_the_audit_…` |

@@ -97,7 +97,7 @@ public abstract class when_projecting_registrations : IDisposable {
 
 		faulty.ThrowBeforeNextCommit();
 		Enrol(_h.Open(), chem);
-		Harness.Eventually(() => catalog.Idle && catalog.Version >= 2, "the reservation was not handled");
+		_h.CatchUp(catalog);
 		Assert.Equal(0, _h.Sections().Get(chem)!.SeatsHeld);
 		Assert.Equal(before, Saved(catalog.Name, typeof(SectionAgg)));
 
@@ -115,7 +115,7 @@ public abstract class when_projecting_registrations : IDisposable {
 		var first = _h.StartCatalog(faulty);
 		faulty.ThrowBeforeNextCommit();
 		Enrol(_h.Open(), chem);
-		Harness.Eventually(() => first.Idle && first.Version >= 2, "the reservation was not handled");
+		_h.CatchUp(first);
 		first.Dispose();
 
 		var second = _h.StartCatalog();
@@ -271,6 +271,38 @@ public abstract class when_projecting_registrations : IDisposable {
 
 		Assert.Equal(LastEventIn(typeof(SectionAgg)), Saved(timetable.Name, typeof(SectionAgg)));
 		Assert.Equal(LastEventIn(typeof(TermScheduleAgg)), Saved(timetable.Name, typeof(TermScheduleAgg)));
+	}
+
+	/// <summary>
+	/// A rejected add changes no row. Were its checkpoint left unsaved, a term whose last event is a
+	/// rejection would look behind for good, and no deadline job would run.
+	/// </summary>
+	[Fact]
+	public void an_event_that_changes_no_row_still_brings_the_projection_up_to_date() {
+		var timetable = _h.StartTimetable();
+		var schedule = _h.Open(maxCredits: 4);
+		Enrol(schedule, _h.Offer(credits: 4));
+		Enrol(schedule, _h.Offer("BIO 110", credits: 4, meetings: Times.TueThu13)); // rejected: over the limit
+		_h.CatchUp(timetable);
+
+		Assert.Single(_h.Schedule(schedule).Sections);
+		Assert.True(new ProjectionFreshness(_h.Connection, _h.Db).CaughtUp(timetable.Name, typeof(TermScheduleAgg)));
+	}
+
+	[Fact]
+	public void a_term_is_found_under_any_casing() {
+		var catalog = _h.StartCatalog();
+		var timetable = _h.StartTimetable();
+		var chem = _h.Offer(term: "2026fa");
+		var schedule = _h.Open(term: " 2026fa");
+		_h.CatchUp(catalog);
+		_h.CatchUp(timetable);
+
+		foreach (var term in new[] { "2026FA", "2026fa" }) {
+			Assert.Equal([schedule], _h.Timetables().OpenSchedules(term).Select(s => s.ScheduleId));
+			Assert.Equal(chem, _h.Sections().Find(term, "CHEM 101", 1)?.Id);
+			Assert.Equal([chem], _h.Sections().Search(new SectionSearch(term), 0, 10).Items.Select(s => s.Id));
+		}
 	}
 
 	/// <summary>
