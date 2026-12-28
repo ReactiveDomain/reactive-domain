@@ -19,7 +19,7 @@ namespace ReactiveDomain.Foundation;
 /// amounts of time to complete processing. This can cause out of order events to be seen in the read model.
 /// If event ordering is required use the QueuedListener or a QueuedHandler to dequeue the events in order.
 /// </remarks> 
-public class StreamListener : IListener {
+public class StreamListener : IListenerAsync {
 	protected readonly string ListenerName;
 	protected readonly InMemoryBus Bus;
 	private IDisposable? _subscription;
@@ -130,6 +130,8 @@ public class StreamListener : IListener {
 		foreach (var subscriber in _deliverySubscribers) {
 			subscriber(message, checkpoint);
 		}
+		if (message is StreamStoreMsgs.CatchupSubscriptionBecameLive)
+			_liveDelivered.TrySetResult();
 	}
 
 	/// <summary>The checkpoint this listener stands at once <paramref name="recordedEvent"/> is delivered.</summary>
@@ -312,15 +314,186 @@ public class StreamListener : IListener {
 			_liveLock.Wait(cancelWaitToken);
 		}
 	}
-	public IDisposable SubscribeToStreamFrom(
-		string stream,
-		long? lastCheckpoint,
-		Action<RecordedEvent> eventAppeared,
-		Action? liveProcessingStarted = null,
-		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null,
-		UserCredentials? userCredentials = null) {
-		// Named and positioned together: naming is what makes this listener checkpointable, so a
-		// reader must not see the name before the version it goes with.
+
+	#region Starting without blocking
+
+	private readonly CancellationTokenSource _stopping = new();
+	// Completed by Deliver, so for a queued listener not until its own queue has reached the transition.
+	private readonly TaskCompletionSource _liveDelivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+	private volatile bool _becameLive;
+	private volatile bool _progressed;
+
+	/// <inheritdoc/>
+	public Func<CancellationToken, Task>? Pace { private get; set; }
+
+	/// <summary>Starts listening on the projected stream of one event type.</summary>
+	/// <inheritdoc cref="StartAsync(string, long?, bool, bool, CancellationToken)"/>
+	/// <param name="tMessage">The event type whose stream to listen to.</param>
+	/// <param name="checkpoint">The number of the last event already handled, or null to start from the stream's first.</param>
+	/// <param name="waitUntilLive">Whether to complete only when the listener has caught up with the stream.</param>
+	/// <param name="validateStream">Whether the stream must already exist.</param>
+	/// <param name="cancellationToken">Abandons the start. Once started it has no effect; dispose the listener.</param>
+	public Task StartAsync(Type tMessage, long? checkpoint = null, bool waitUntilLive = false,
+		bool validateStream = false, CancellationToken cancellationToken = default) {
+		if (!tMessage.IsSubclassOf(typeof(Event))) {
+			throw new ArgumentException("type must derive from ReactiveDomain.Messaging.Event", nameof(tMessage));
+		}
+		return StartAsync(_streamNameBuilder.GenerateForEventType(tMessage.Name), checkpoint, waitUntilLive,
+			validateStream, cancellationToken);
+	}
+
+	/// <inheritdoc/>
+	public Task StartAsync<TAggregate>(long? checkpoint = null, bool waitUntilLive = false, bool validateStream = false,
+		CancellationToken cancellationToken = default) where TAggregate : class, IEventSource =>
+		StartAsync(_streamNameBuilder.GenerateForCategory(typeof(TAggregate)), checkpoint, waitUntilLive,
+			validateStream, cancellationToken);
+
+	/// <inheritdoc/>
+	public Task StartAsync<TAggregate>(Guid id, long? checkpoint = null, bool waitUntilLive = false,
+		bool validateStream = false, CancellationToken cancellationToken = default) where TAggregate : class, IEventSource =>
+		StartAsync(_streamNameBuilder.GenerateForAggregate(typeof(TAggregate), id), checkpoint, waitUntilLive,
+			validateStream, cancellationToken);
+
+	/// <inheritdoc/>
+	public virtual async Task StartAsync(string streamName, long? checkpoint = null, bool waitUntilLive = false,
+		bool validateStream = false, CancellationToken cancellationToken = default) {
+		var connection = AwaitableConnection.Require(_streamStoreConnection, nameof(Start));
+		lock (_startLock) {
+			if (_started)
+				throw new InvalidOperationException("Listener already started.");
+			_started = true;
+		}
+		_liveLock.Reset();
+		using var abandoned = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+		Task<Drop> dropped;
+		try {
+			if (validateStream) {
+				var slice = await connection.ReadStreamForwardAsync(streamName, 0, 1, abandoned.Token).ConfigureAwait(false);
+				if (slice is StreamNotFoundSlice or StreamDeletedSlice)
+					throw new ArgumentException("Stream not found.", nameof(streamName));
+			}
+			dropped = await SubscribeAsync(connection, streamName, checkpoint, abandoned.Token).ConfigureAwait(false);
+		} catch (Exception ex) {
+			lock (_startLock) {
+				_started = false;
+			}
+			if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+				throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+			throw;
+		}
+		_ = KeepSubscribed(connection, dropped);
+
+		if (waitUntilLive) {
+			// The subscription can be lost first, which faults SubscriptionLost, or the listener disposed, which cancels it.
+			var settled = await Task.WhenAny(_liveDelivered.Task, SubscriptionLost).WaitAsync(cancellationToken)
+				.ConfigureAwait(false);
+			await settled.ConfigureAwait(false);
+		}
+	}
+
+	private readonly record struct Drop(SubscriptionDropReason Reason, Exception? Error);
+
+	/// <summary>Subscribes after <paramref name="lastCheckpoint"/>, returning a task that completes when that subscription ends.</summary>
+	private async Task<Task<Drop>> SubscribeAsync(IStreamStoreConnectionAsync connection, string stream,
+		long? lastCheckpoint, CancellationToken cancellationToken) {
+		NameStream(stream, lastCheckpoint);
+		// Each subscription ends through a source of its own, so the end of one that has been replaced is
+		// never taken for the end of its replacement.
+		var dropped = new TaskCompletionSource<Drop>(TaskCreationOptions.RunContinuationsAsynchronously);
+		var next = await connection.SubscribeToStreamFromAsync(
+			stream,
+			lastCheckpoint,
+			(recordedEvent, stopped) => {
+				GotEvent(recordedEvent);
+				_progressed = true;
+				return Pace?.Invoke(stopped) ?? Task.CompletedTask;
+			},
+			CaughtUp,
+			(reason, error) => dropped.TrySetResult(new Drop(reason, error)),
+			cancellationToken).ConfigureAwait(false);
+		Interlocked.Exchange(ref _subscription, next);
+		if (_stopped)
+			StopSubscription();
+		return dropped.Task;
+
+		void CaughtUp() {
+			if (!_becameLive) {
+				BecameLive();
+				_becameLive = true;
+			} else {
+				// A resumed listener is live already: the transition is published once.
+				_liveLock.Set();
+				_liveProcessingStarted?.Invoke(Unit.Default);
+			}
+			// Last, like an event's: a live signal that cannot be delivered is no progress.
+			_progressed = true;
+		}
+	}
+
+	/// <summary>Replaces each subscription the store drops, until the listener stops or one cannot be replaced.</summary>
+	private async Task KeepSubscribed(IStreamStoreConnectionAsync connection, Task<Drop> dropped) {
+		var attempts = 0;
+		while (true) {
+			var (reason, error) = await dropped.ConfigureAwait(false);
+			if (_stopped)
+				return;
+			if (reason == SubscriptionDropReason.UserInitiated) {
+				// Not by this listener, so the connection was closed under it and there is nothing to resume on.
+				_liveDelivered.TrySetException(new SubscriptionDroppedException(StreamName, reason, error));
+				_ = _liveDelivered.Task.Exception; // usually nobody is waiting for it
+				NotifyDropped(reason, error);
+				return;
+			}
+			LogDropped(reason, error);
+
+			// Attempts are counted until one gets somewhere, not until one is confirmed: an event that cannot
+			// be delivered ends every subscription that reaches it, however readily each is confirmed.
+			if (_progressed)
+				attempts = 0;
+			_progressed = false;
+			Task<Drop>? resumed = null;
+			var last = error;
+			while (resumed is null && attempts < MaxReconnects) {
+				if (_stopped)
+					return;
+				attempts++;
+				try {
+					resumed = await SubscribeAsync(connection, StreamName, ResumePoint(), _stopping.Token).ConfigureAwait(false);
+					Log.Info("Subscription to '{0}' resumed after drop ({1}), attempt {2}.", StreamName, reason, attempts);
+				} catch (Exception ex) {
+					last = ex;
+					if (!_stopped)
+						Log.ErrorException(ex, "Reconnect {0}/{1} to '{2}' failed.", attempts, MaxReconnects, StreamName);
+				}
+			}
+			if (_stopped)
+				return;
+			if (resumed is null) {
+				var lost = new SubscriptionDroppedException(StreamName, reason, last);
+				_subscriptionLost.TrySetException(lost);
+				NotifyDropped(reason, lost);
+				return;
+			}
+			dropped = resumed;
+		}
+	}
+
+	private void NotifyDropped(SubscriptionDropReason reason, Exception? error) {
+		try {
+			_subscriptionDropped?.Invoke(reason, error);
+		} catch (Exception ex) {
+			Log.ErrorException(ex, "The subscriptionDropped callback for '{0}' threw.", StreamName);
+		}
+	}
+
+	#endregion
+
+	/// <summary>Names the stream and the version it resumes from together.</summary>
+	/// <remarks>
+	/// Naming is what makes this listener checkpointable, so a reader must not see the name before the
+	/// version it goes with.
+	/// </remarks>
+	private void NameStream(string stream, long? lastCheckpoint) {
 		lock (_checkpointLock) {
 			StreamName = stream;
 			// A resume point is a version this stream reached; the zero standing in for "no resume
@@ -328,6 +501,16 @@ public class StreamListener : IListener {
 			Interlocked.Exchange(ref StreamPosition, lastCheckpoint ?? 0);
 			_versioned = lastCheckpoint.HasValue;
 		}
+	}
+
+	public IDisposable SubscribeToStreamFrom(
+		string stream,
+		long? lastCheckpoint,
+		Action<RecordedEvent> eventAppeared,
+		Action? liveProcessingStarted = null,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null,
+		UserCredentials? userCredentials = null) {
+		NameStream(stream, lastCheckpoint);
 		var sub = _streamStoreConnection.SubscribeToStreamFrom(
 			stream,
 			lastCheckpoint,
@@ -381,16 +564,7 @@ public class StreamListener : IListener {
 			return;
 		}
 
-		if (error is not null) {
-			Log.ErrorException(
-				error,
-				"Subscription to '{0}' dropped ({1}); reconnecting from {2}.",
-				StreamName, reason, _versioned ? StreamPosition.ToString() : "start");
-		} else {
-			Log.Error(
-				"Subscription to '{0}' dropped ({1}); reconnecting from {2}.",
-				StreamName, reason, _versioned ? StreamPosition.ToString() : "start");
-		}
+		LogDropped(reason, error);
 
 		Exception? last = error;
 		for (var attempt = 1; attempt <= MaxReconnects; attempt++) {
@@ -411,6 +585,28 @@ public class StreamListener : IListener {
 		_subscriptionDropped?.Invoke(reason, dropped);
 	}
 
+	private void LogDropped(SubscriptionDropReason reason, Exception? error) {
+		if (error is not null) {
+			Log.ErrorException(
+				error,
+				"Subscription to '{0}' dropped ({1}); reconnecting from {2}.",
+				StreamName, reason, _versioned ? StreamPosition.ToString() : "start");
+		} else {
+			Log.Error(
+				"Subscription to '{0}' dropped ({1}); reconnecting from {2}.",
+				StreamName, reason, _versioned ? StreamPosition.ToString() : "start");
+		}
+	}
+
+	/// <summary><see cref="ReconnectFrom"/>, read as <see cref="ReconnectFromUnderDeliveryLock"/> says it must be.</summary>
+	private long? ResumePoint() {
+		if (!ReconnectFromUnderDeliveryLock)
+			return ReconnectFrom();
+		lock (DeliveryLock) {
+			return ReconnectFrom();
+		}
+	}
+
 	/// <summary>
 	/// Where a reconnect should resume: the last event this listener has accepted from the store.
 	/// </summary>
@@ -429,14 +625,7 @@ public class StreamListener : IListener {
 		Interlocked.Exchange(ref _replacing, 1);
 		try {
 			Interlocked.Exchange(ref _subscription, null)?.Dispose();
-			long? from;
-			if (ReconnectFromUnderDeliveryLock) {
-				lock (DeliveryLock) {
-					from = ReconnectFrom();
-				}
-			} else {
-				from = ReconnectFrom();
-			}
+			var from = ResumePoint();
 			var next = SubscribeToStreamFrom(
 				StreamName,
 				from,
@@ -545,6 +734,7 @@ public class StreamListener : IListener {
 		_stopped = true;
 		_liveLock.Set();
 		_subscriptionLost.TrySetCanceled();
+		_stopping.Cancel();
 		StopSubscription();
 	}
 

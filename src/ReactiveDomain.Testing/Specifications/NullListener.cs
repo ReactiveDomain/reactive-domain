@@ -5,9 +5,9 @@ using ReactiveDomain.Messaging.Bus;
 namespace ReactiveDomain.Testing;
 
 /// <summary>
-/// An empty listener that implements <see cref="IListener"/>.
+/// An empty listener that implements <see cref="IListener"/> and <see cref="IListenerAsync"/>.
 /// </summary>
-public sealed class NullListener : IListener, ISubscriber {
+public sealed class NullListener : IListenerAsync, ISubscriber {
 #pragma warning disable CS1066 // The default value specified will have no effect because it applies to a member that is used in contexts that do not allow optional arguments
 
 	private string _stream = string.Empty;
@@ -79,6 +79,25 @@ public sealed class NullListener : IListener, ISubscriber {
 	public void Start(string stream, long? checkpoint = null, bool blockUntilLive = false, bool validateStream = false, CancellationToken cancelWaitToken = default) {
 		_stream = stream;
 		_position = checkpoint ?? 0;
+	}
+
+	/// <summary>Ignored, as nothing is ever delivered.</summary>
+	public Func<CancellationToken, Task>? Pace { set { } }
+
+	/// <summary>Sets the initial checkpoint, as <see cref="Start"/> does, and completes at once.</summary>
+	public Task StartAsync(string stream, long? checkpoint = null, bool waitUntilLive = false, bool validateStream = false, CancellationToken cancellationToken = default) {
+		Start(stream, checkpoint);
+		return Task.CompletedTask;
+	}
+
+	Task IListenerAsync.StartAsync<TAggregate>(Guid id, long? checkpoint, bool waitUntilLive, bool validateStream, CancellationToken cancellationToken) {
+		((IListener)this).Start<TAggregate>(id, checkpoint);
+		return Task.CompletedTask;
+	}
+
+	Task IListenerAsync.StartAsync<TAggregate>(long? checkpoint, bool waitUntilLive, bool validateStream, CancellationToken cancellationToken) {
+		((IListener)this).Start<TAggregate>(checkpoint);
+		return Task.CompletedTask;
 	}
 
 	/// <summary>

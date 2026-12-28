@@ -4,9 +4,9 @@ using ReactiveDomain.Messaging;
 namespace ReactiveDomain.Testing;
 
 /// <summary>
-/// An empty reader. Implements <see cref="IStreamReader"/>.
+/// An empty reader. Implements <see cref="IStreamReader"/> and <see cref="IStreamReaderAsync"/>.
 /// </summary>
-public class NullReader : IStreamReader {
+public class NullReader : IStreamReaderAsync {
 	/// <summary>
 	/// Gets the name of the reader
 	/// </summary>
@@ -104,4 +104,21 @@ public class NullReader : IStreamReader {
 	bool IStreamReader.Read<TAggregate>(Func<bool> completionCheck, long? checkpoint, long? count, bool readBackwards) {
 		return true;
 	}
+
+	/// <summary>Ignored, as nothing is ever read.</summary>
+	public Func<CancellationToken, Task>? Pace { set { } }
+
+	/// <summary>Reads nothing, as <see cref="Read(string, Func{bool}, long?, long?, bool)"/> does; the task holds <c>true</c>.</summary>
+	public Task<bool> ReadAsync(string stream, long? checkpoint = null, long? count = null, bool readBackwards = false,
+		CancellationToken cancellationToken = default) => Task.FromResult(Read(stream, () => true));
+
+	/// <summary>Reads nothing; the task holds <c>true</c>.</summary>
+	public Task<bool> ReadAsync(Type tMessage, long? checkpoint = null, long? count = null, bool readBackwards = false,
+		CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+	Task<bool> IStreamReaderAsync.ReadAsync<TAggregate>(Guid id, long? checkpoint, long? count, bool readBackwards,
+		CancellationToken cancellationToken) => Task.FromResult(true);
+
+	Task<bool> IStreamReaderAsync.ReadAsync<TAggregate>(long? checkpoint, long? count, bool readBackwards,
+		CancellationToken cancellationToken) => Task.FromResult(true);
 }

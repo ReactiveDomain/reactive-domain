@@ -28,7 +28,16 @@ public sealed class CatchUpConnection(IConfiguredConnection inner) : IConfigured
 	/// <summary>
 	/// Returns a listener whose delivered-through position feeds <see cref="WaitForCatchUp"/>.
 	/// </summary>
-	public IListener GetListener(string name) {
+	public IListener GetListener(string name) => NewTrackedListener(name);
+
+	/// <inheritdoc/>
+	/// <remarks>Tracked by <see cref="WaitForCatchUp"/>, as one from <see cref="GetListener"/> is.</remarks>
+	public IListenerAsync GetAsyncListener(string name) {
+		AwaitableConnection.Require(inner.Connection, nameof(GetListener));
+		return NewTrackedListener(name);
+	}
+
+	private StreamListener NewTrackedListener(string name) {
 		// Constructed rather than delegated: what this barrier promises rests on the listener being
 		// this one, not on whatever the wrapped connection hands out.
 		var listener = new StreamListener(name, inner.Connection, inner.StreamNamer, inner.Serializer);
@@ -45,7 +54,14 @@ public sealed class CatchUpConnection(IConfiguredConnection inner) : IConfigured
 	/// </remarks>
 	public IListener GetQueuedListener(string name) => inner.GetQueuedListener(name);
 
+	/// <inheritdoc/>
+	/// <remarks>Not tracked by <see cref="WaitForCatchUp"/>, as one from <see cref="GetQueuedListener"/> is not.</remarks>
+	public IListenerAsync GetAsyncQueuedListener(string name) => inner.GetAsyncQueuedListener(name);
+
 	public IStreamReader GetReader(string name, Action<IMessage> handle) => inner.GetReader(name, handle);
+
+	/// <inheritdoc/>
+	public IStreamReaderAsync GetAsyncReader(string name, Action<IMessage> handle) => inner.GetAsyncReader(name, handle);
 
 	public IRepository GetRepository(bool caching = false, Func<Guid>? currentPolicyUserId = null) =>
 		inner.GetRepository(caching, currentPolicyUserId);

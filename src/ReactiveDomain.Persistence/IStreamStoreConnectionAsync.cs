@@ -1,6 +1,6 @@
 namespace ReactiveDomain;
 
-/// <summary>Reads, appends to and deletes streams without holding a thread while the store answers.</summary>
+/// <summary>Reads, appends to, deletes and subscribes to streams without holding a thread while the store answers.</summary>
 /// <remarks>
 /// Choose this over the same calls on <see cref="IStreamStoreConnection"/> wherever the caller can await,
 /// and always on a thread pool thread. One connection may offer both, so the two can be mixed over one
@@ -70,4 +70,94 @@ public interface IStreamStoreConnectionAsync {
 	/// <exception cref="WrongExpectedVersionException">The stream is not at <paramref name="expectedVersion"/>; nothing was deleted.</exception>
 	/// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
 	Task HardDeleteStreamAsync(string stream, long expectedVersion, CancellationToken cancellationToken = default);
+
+	/// <summary>Subscribes to the events appended to a stream after the subscription is made.</summary>
+	/// <remarks>
+	/// <para>The task completes once the store has confirmed the subscription, so a handle is never returned
+	/// for one that does not exist. Failing to subscribe is reported by the task alone; from then on the end
+	/// of the subscription, whoever ends it, is reported once to <paramref name="subscriptionDropped"/>.</para>
+	/// <para>Events are delivered one at a time, in order. The next is not taken from the store until the
+	/// task <paramref name="eventAppeared"/> returned completes, so a slow handler slows the store down
+	/// rather than filling memory. A handler that throws ends the subscription.</para>
+	/// <para>Callbacks run on thread pool threads and may start before this method's task completes. The
+	/// token handed to <paramref name="eventAppeared"/> is cancelled when the handle is disposed; a delivery
+	/// already running may finish after <see cref="IDisposable.Dispose"/> returns.</para>
+	/// </remarks>
+	/// <param name="stream">The stream to subscribe to. It need not exist yet.</param>
+	/// <param name="eventAppeared">Handles one event.</param>
+	/// <param name="subscriptionDropped">Told why the subscription ended, and the error if there was one.</param>
+	/// <param name="cancellationToken">Abandons subscribing. Once subscribed it has no effect; dispose the handle.</param>
+	/// <returns>A handle that ends the subscription when disposed.</returns>
+	/// <exception cref="InvalidOperationException">The store refused the subscription or could not be reached.</exception>
+	/// <exception cref="TimeoutException">The store did not confirm the subscription in time.</exception>
+	/// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+	Task<IDisposable> SubscribeToStreamAsync(
+		string stream,
+		Func<RecordedEvent, CancellationToken, Task> eventAppeared,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null,
+		CancellationToken cancellationToken = default);
+
+	/// <summary>Subscribes to a stream from a checkpoint: its later events first, then new ones as they are appended.</summary>
+	/// <inheritdoc cref="SubscribeToStreamAsync"/>
+	/// <param name="stream">The stream to subscribe to. It need not exist yet.</param>
+	/// <param name="lastCheckpoint">The number of the last event already handled, or null to start from the stream's first.</param>
+	/// <param name="eventAppeared">Handles one event.</param>
+	/// <param name="liveProcessingStarted">Called once, after the last event that was already in the stream has been handled.</param>
+	/// <param name="subscriptionDropped">Told why the subscription ended, and the error if there was one.</param>
+	/// <param name="cancellationToken">Abandons subscribing. Once subscribed it has no effect; dispose the handle.</param>
+	Task<IDisposable> SubscribeToStreamFromAsync(
+		string stream,
+		long? lastCheckpoint,
+		Func<RecordedEvent, CancellationToken, Task> eventAppeared,
+		Action? liveProcessingStarted = null,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null,
+		CancellationToken cancellationToken = default);
+
+	/// <summary>Subscribes to every event written to the store after the subscription is made.</summary>
+	/// <inheritdoc cref="SubscribeToStreamAsync"/>
+	/// <param name="eventAppeared">Handles one event.</param>
+	/// <param name="subscriptionDropped">Told why the subscription ended, and the error if there was one.</param>
+	/// <param name="resolveLinkTos">Whether a link is delivered as the event it points to.</param>
+	/// <param name="cancellationToken">Abandons subscribing. Once subscribed it has no effect; dispose the handle.</param>
+	Task<IDisposable> SubscribeToAllAsync(
+		Func<RecordedEvent, CancellationToken, Task> eventAppeared,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null,
+		bool resolveLinkTos = true,
+		CancellationToken cancellationToken = default);
+
+	/// <summary>Subscribes to the whole store from a position: later events first, then new ones as they are written.</summary>
+	/// <inheritdoc cref="SubscribeToStreamAsync"/>
+	/// <param name="from">The position of the last event already handled, or <see cref="Position.Start"/>.</param>
+	/// <param name="eventAppeared">Handles one event.</param>
+	/// <param name="liveProcessingStarted">Called once, after the last event that was already in the store has been handled.</param>
+	/// <param name="subscriptionDropped">Told why the subscription ended, and the error if there was one.</param>
+	/// <param name="resolveLinkTos">Whether a link is delivered as the event it points to.</param>
+	/// <param name="cancellationToken">Abandons subscribing. Once subscribed it has no effect; dispose the handle.</param>
+	Task<IDisposable> SubscribeToAllFromAsync(
+		Position from,
+		Func<RecordedEvent, CancellationToken, Task> eventAppeared,
+		Action? liveProcessingStarted = null,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null,
+		bool resolveLinkTos = true,
+		CancellationToken cancellationToken = default);
+
+	/// <summary>Subscribes to the whole store from a position, with the store sending only the events that match a filter.</summary>
+	/// <inheritdoc cref="SubscribeToStreamAsync"/>
+	/// <param name="from">The position of the last event already handled, or <see cref="Position.Start"/>.</param>
+	/// <param name="eventAppeared">Handles one event.</param>
+	/// <param name="filter">Which events to send, or null for all of them, system events and links included.</param>
+	/// <param name="liveProcessingStarted">Called once, after the last event that was already in the store has been handled.</param>
+	/// <param name="checkpointReached">Told now and then how far the store has looked, so a caller can resume past a long run of events that did not match.</param>
+	/// <param name="subscriptionDropped">Told why the subscription ended, and the error if there was one.</param>
+	/// <param name="resolveLinkTos">Whether a link is delivered as the event it points to.</param>
+	/// <param name="cancellationToken">Abandons subscribing. Once subscribed it has no effect; dispose the handle.</param>
+	Task<IDisposable> SubscribeToAllFilteredAsync(
+		Position from,
+		Func<RecordedEvent, CancellationToken, Task> eventAppeared,
+		StreamStoreEventFilter? filter,
+		Action? liveProcessingStarted = null,
+		Action<Position>? checkpointReached = null,
+		Action<SubscriptionDropReason, Exception?>? subscriptionDropped = null,
+		bool resolveLinkTos = false,
+		CancellationToken cancellationToken = default);
 }

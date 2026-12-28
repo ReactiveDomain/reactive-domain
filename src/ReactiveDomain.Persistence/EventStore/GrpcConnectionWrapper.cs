@@ -672,6 +672,133 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		return TrackSubscription(cts);
 	}
 
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToStreamAsync(string stream,
+		Func<RecordedEventRD, CancellationToken, Task> eventAppeared,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped = null,
+		CancellationToken cancellationToken = default) =>
+		SubscribeAsync(token => _client.SubscribeToStream(stream, FromStream.End, resolveLinkTos: true,
+			cancellationToken: token), eventAppeared, null, null, subscriptionDropped, cancellationToken);
+
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToStreamFromAsync(string stream, long? lastCheckpoint,
+		Func<RecordedEventRD, CancellationToken, Task> eventAppeared, Action? liveProcessingStarted = null,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped = null,
+		CancellationToken cancellationToken = default) {
+		var from = lastCheckpoint is { } last ? FromStream.After(new EsdbStreamPosition((ulong)last)) : FromStream.Start;
+		return SubscribeAsync(token => _client.SubscribeToStream(stream, from, resolveLinkTos: true,
+			cancellationToken: token), eventAppeared, liveProcessingStarted, null, subscriptionDropped, cancellationToken);
+	}
+
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToAllAsync(Func<RecordedEventRD, CancellationToken, Task> eventAppeared,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped = null, bool resolveLinkTos = true,
+		CancellationToken cancellationToken = default) =>
+		SubscribeAsync(token => _client.SubscribeToAll(FromAll.End, resolveLinkTos, cancellationToken: token),
+			eventAppeared, null, null, subscriptionDropped, cancellationToken);
+
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToAllFromAsync(PositionRD from,
+		Func<RecordedEventRD, CancellationToken, Task> eventAppeared, Action? liveProcessingStarted = null,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped = null, bool resolveLinkTos = true,
+		CancellationToken cancellationToken = default) =>
+		SubscribeToAllFilteredAsync(from, eventAppeared, null, liveProcessingStarted, null, subscriptionDropped,
+			resolveLinkTos, cancellationToken);
+
+	/// <inheritdoc/>
+	public Task<IDisposable> SubscribeToAllFilteredAsync(PositionRD from,
+		Func<RecordedEventRD, CancellationToken, Task> eventAppeared, StreamStoreEventFilter? filter,
+		Action? liveProcessingStarted = null, Action<PositionRD>? checkpointReached = null,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped = null, bool resolveLinkTos = false,
+		CancellationToken cancellationToken = default) {
+		var filterOptions = filter is null ? null : new SubscriptionFilterOptions(ToClientFilter(filter));
+		return SubscribeAsync(token => _client.SubscribeToAll(FromAll.After(ToEsdbPosition(from)), resolveLinkTos,
+				filterOptions, cancellationToken: token),
+			eventAppeared, liveProcessingStarted, checkpointReached, subscriptionDropped, cancellationToken);
+	}
+
+	private async Task<IDisposable> SubscribeAsync(
+		Func<CancellationToken, KurrentDBClient.StreamSubscriptionResult> subscribe,
+		Func<RecordedEventRD, CancellationToken, Task> eventAppeared,
+		Action? liveProcessingStarted,
+		Action<PositionRD>? checkpointReached,
+		Action<SubscriptionDropReasonRD, Exception?>? subscriptionDropped,
+		CancellationToken cancellationToken) {
+		ArgumentNullException.ThrowIfNull(eventAppeared);
+		cancellationToken.ThrowIfCancellationRequested();
+		var cts = new CancellationTokenSource();
+		// Read before the pump can finish and dispose the source, after which the token is out of reach.
+		var stopping = cts.Token;
+		var subscription = new SubscriptionDisposable(cts);
+		lock (_subscriptionsLock) {
+			// Under the lock Close takes, so a subscription is either among those it ends or refused here.
+			ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+			_subscriptions.Add(subscription);
+		}
+
+		var established = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		_ = Task.Run(PumpAsync, CancellationToken.None);
+		try {
+			await EnsureEstablishedAsync(established, EstablishTimeout, cancellationToken).ConfigureAwait(false);
+		} catch {
+			subscription.Dispose();
+			throw;
+		}
+		return subscription;
+
+		async Task PumpAsync() {
+			var reason = SubscriptionDropReasonRD.ServerError;
+			Exception? error = null;
+			try {
+				var live = false;
+				await foreach (var message in subscribe(stopping).Messages.WithCancellation(stopping).ConfigureAwait(false)) {
+					// The caller may have given up waiting, and is owed no event for a handle it never got.
+					if (!established.TrySetResult() && !established.Task.IsCompletedSuccessfully) {
+						break;
+					}
+					reason = SubscriptionDropReasonRD.SubscribingError;
+					switch (message) {
+						// The store says this again each time a subscription that fell behind catches up.
+						case StreamMessage.CaughtUp when !live:
+							live = true;
+							liveProcessingStarted?.Invoke();
+							break;
+						case StreamMessage.AllStreamCheckpointReached(var position):
+							checkpointReached?.Invoke(FromEsdbPosition(position));
+							break;
+						case StreamMessage.Event(var resolvedEvent) when ToRecordedEvent(resolvedEvent) is { } recorded:
+							await eventAppeared(recorded, stopping).ConfigureAwait(false);
+							break;
+					}
+					reason = SubscriptionDropReasonRD.ServerError;
+				}
+			} catch (Exception ex) {
+				error = ex;
+			}
+			if (stopping.IsCancellationRequested) {
+				reason = SubscriptionDropReasonRD.UserInitiated;
+			}
+			lock (_subscriptionsLock) {
+				_subscriptions.Remove(subscription);
+			}
+			subscription.Dispose();
+
+			// True when no handle was handed out: the failure goes to whoever is awaiting one, not to the callback.
+			if (established.TrySetException(new InvalidOperationException("Subscription failed to establish.", error)) ||
+				!established.Task.IsCompletedSuccessfully) {
+				return;
+			}
+			if (reason != SubscriptionDropReasonRD.UserInitiated) {
+				_logger.Error("A subscription ended ({0}): {1}", reason, error?.ToString() ?? "the store closed it");
+			}
+			try {
+				subscriptionDropped?.Invoke(reason, error);
+			} catch (Exception ex) {
+				_logger.ErrorException(ex, "An error occurred in the subscriptionDropped callback");
+			}
+		}
+	}
+
 	internal static IEventFilter ToClientFilter(StreamStoreEventFilter filter) => filter.Kind switch {
 		StreamStoreEventFilter.FilterKind.ExcludeSystemEvents => KurrentDB.Client.EventTypeFilter.ExcludeSystemEvents(),
 		StreamStoreEventFilter.FilterKind.EventTypePrefix => KurrentDB.Client.EventTypeFilter.Prefix(filter.Prefixes.ToArray()),
@@ -726,6 +853,26 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		throw new InvalidOperationException(
 			"Subscription failed to establish.",
 			establishedTask.Exception?.GetBaseException());
+	}
+
+	/// <summary>
+	/// Waits for the pump to signal establishment. On a timeout or a cancellation, settles
+	/// <paramref name="established"/> with it so that the pump and the caller agree that no handle was
+	/// handed out; if the pump settled it first, that outcome stands.
+	/// </summary>
+	internal static async Task EnsureEstablishedAsync(TaskCompletionSource established, TimeSpan timeout,
+		CancellationToken cancellationToken) {
+		Exception abandoned;
+		try {
+			await established.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+			return;
+		} catch (TimeoutException) {
+			abandoned = new TimeoutException($"Subscription was not established within {timeout.TotalSeconds:0} seconds.");
+		} catch (OperationCanceledException ex) {
+			abandoned = new OperationCanceledException(ex.Message, ex, cancellationToken);
+		}
+		established.TrySetException(abandoned);
+		await established.Task.ConfigureAwait(false);
 	}
 
 	/// <inheritdoc cref="IStreamStoreConnection"/>
