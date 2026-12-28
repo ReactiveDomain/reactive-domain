@@ -11,6 +11,7 @@ using EsdbStreamPosition = KurrentDB.Client.StreamPosition;
 using EventDataRD = ReactiveDomain.EventData;
 using PositionRD = ReactiveDomain.Position;
 using RecordedEventRD = ReactiveDomain.RecordedEvent;
+using StreamDeletedExceptionRD = ReactiveDomain.StreamDeletedException;
 using SubscriptionDropReasonRD = ReactiveDomain.SubscriptionDropReason;
 using UserCredentialsRD = ReactiveDomain.UserCredentials;
 using WrongExpectedVersionExceptionRD = ReactiveDomain.WrongExpectedVersionException;
@@ -203,6 +204,7 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 	}
 
 	/// <inheritdoc cref="IStreamStoreConnection"/>
+	/// <exception cref="StreamDeletedExceptionRD">The stream is hard-deleted.</exception>
 	public WriteResult AppendToStream(string stream, long expectedVersion, UserCredentialsRD? credentials = null,
 		params EventDataRD[] events) {
 		RejectPerCallCredentials(credentials);
@@ -214,12 +216,15 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		} catch (KurrentDB.Client.WrongExpectedVersionException ex) {
 			throw new WrongExpectedVersionExceptionRD(stream, (int)ex.ActualStreamState.ToInt64(),
 				(int)expectedVersion, ex);
+		} catch (KurrentDB.Client.StreamDeletedException ex) {
+			throw new StreamDeletedExceptionRD(new StreamName(stream), ex);
 		}
 
 		return ToWriteResult(result, stream, expectedVersion);
 	}
 
 	/// <inheritdoc/>
+	/// <exception cref="StreamDeletedExceptionRD">The stream is hard-deleted.</exception>
 	public async Task<WriteResult> AppendToStreamAsync(string stream, long expectedVersion,
 		IEnumerable<EventDataRD> events, CancellationToken cancellationToken = default) {
 		ArgumentOutOfRangeException.ThrowIfLessThan(expectedVersion, -2);
@@ -237,6 +242,8 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		} catch (KurrentDB.Client.WrongExpectedVersionException ex) {
 			throw new WrongExpectedVersionExceptionRD(stream, (int)ex.ActualStreamState.ToInt64(),
 				(int)expectedVersion, ex);
+		} catch (KurrentDB.Client.StreamDeletedException ex) {
+			throw new StreamDeletedExceptionRD(new StreamName(stream), ex);
 		} catch (Exception ex) when (IsCancellation(ex, cancellationToken)) {
 			// WaitAsync may have left the append running; observe its fault so it is not raised as unobserved.
 			_ = append?.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
@@ -267,14 +274,18 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		RejectPerCallCredentials(credentials);
 		ValidateForwardRead(start, count);
 
-		var read = new StreamRead();
-		foreach (var message in _client.ReadStreamAsync(Direction.Forwards, stream, new EsdbStreamPosition((ulong)start),
-						 count, resolveLinkTos: true).Messages
-					 .ToBlockingEnumerable()) {
-			read.Add(message);
-		}
+		try {
+			var read = new StreamRead();
+			foreach (var message in _client.ReadStreamAsync(Direction.Forwards, stream, new EsdbStreamPosition((ulong)start),
+							 count, resolveLinkTos: true).Messages
+						 .ToBlockingEnumerable()) {
+				read.Add(message);
+			}
 
-		return read.ToForwardSlice(stream, start, read.LacksLastEventNumber ? TryGetLastEventNumber(stream) : null);
+			return read.ToForwardSlice(stream, start, read.LacksLastEventNumber ? TryGetLastEventNumber(stream) : null);
+		} catch (KurrentDB.Client.StreamDeletedException) {
+			return new StreamDeletedSlice(stream);
+		}
 	}
 
 	/// <inheritdoc/>
@@ -300,15 +311,19 @@ public sealed class GrpcConnectionWrapper : IStreamStoreConnectionGrpc, IStreamS
 		RejectPerCallCredentials(credentials);
 		ValidateBackwardRead(start, count);
 
-		var read = new StreamRead();
-		foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, ToBackwardStart(start),
-						 count, resolveLinkTos: true).Messages
-					 .ToBlockingEnumerable()) {
-			read.Add(message);
-		}
+		try {
+			var read = new StreamRead();
+			foreach (var message in _client.ReadStreamAsync(Direction.Backwards, stream, ToBackwardStart(start),
+							 count, resolveLinkTos: true).Messages
+						 .ToBlockingEnumerable()) {
+				read.Add(message);
+			}
 
-		return read.ToBackwardSlice(stream, start, count,
-			read.LacksLastEventNumber ? TryGetLastEventNumber(stream) : null);
+			return read.ToBackwardSlice(stream, start, count,
+				read.LacksLastEventNumber ? TryGetLastEventNumber(stream) : null);
+		} catch (KurrentDB.Client.StreamDeletedException) {
+			return new StreamDeletedSlice(stream);
+		}
 	}
 
 	/// <inheritdoc/>
