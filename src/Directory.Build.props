@@ -58,7 +58,12 @@
 		<RestorePackagesPath>$(MSBuildThisFileDirectory)..\dependencies\</RestorePackagesPath>
 	</PropertyGroup>
 	<PropertyGroup>
-		<LibTargetFrameworks Condition="'$(LibTargetFrameworks)' == ''">net8.0;net10.0</LibTargetFrameworks>
-		<TestTargetFrameworks Condition="'$(TestTargetFrameworks)' == ''">net8.0;net10.0</TestTargetFrameworks>
+		<LibTargetFrameworks Condition="'$(LibTargetFrameworks)' == ''">net10.0;net11.0</LibTargetFrameworks>
+		<TestTargetFrameworks Condition="'$(TestTargetFrameworks)' == ''">net10.0;net11.0</TestTargetFrameworks>
+	</PropertyGroup>
+	<!-- Runtime async is a compile-time, per-assembly opt-in, so the net10.0 build keeps the
+	     compiler's state-machine lowering and only the net11.0 build takes the runtime's. -->
+	<PropertyGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<Features>$(Features);runtime-async=on</Features>
 	</PropertyGroup>
 </Project>
