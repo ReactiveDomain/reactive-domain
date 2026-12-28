@@ -125,6 +125,10 @@ public sealed class when_searching_sections_in_memory : when_searching_sections 
 
 [Collection(PostgresCollection.Name)]
 // ReSharper disable once InconsistentNaming
-public sealed class when_searching_sections_in_postgres(PostgresFixture postgres) : when_searching_sections {
-	protected override IProjectionDb NewDb() => new PostgresProjectionDb(postgres.NewDatabase());
+public sealed class when_searching_sections_in_postgres(PostgresFixture postgres) : when_searching_sections, IDisposable {
+	private readonly TestDatabases _databases = new(postgres);
+
+	protected override IProjectionDb NewDb() => new PostgresProjectionDb(_databases.New());
+
+	public void Dispose() => _databases.Dispose();
 }

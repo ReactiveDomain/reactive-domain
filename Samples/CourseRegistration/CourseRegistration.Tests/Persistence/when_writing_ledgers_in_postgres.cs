@@ -9,10 +9,14 @@ namespace CourseRegistration.Tests.Persistence;
 /// <summary>The tables written directly rather than projected. They rely on Postgres keys, so they run only there.</summary>
 [Collection(PostgresCollection.Name)]
 // ReSharper disable once InconsistentNaming
-public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) {
+public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) : IDisposable {
+	private readonly TestDatabases _databases = new(postgres);
+
+	public void Dispose() => _databases.Dispose();
+
 	[Fact]
 	public void a_reminder_is_recorded_once_however_often_it_is_tried() {
-		var ledger = new ReminderLedger(postgres.NewDatabase());
+		var ledger = new ReminderLedger(_databases.New());
 		var student = Guid.NewGuid();
 
 		Assert.False(ledger.WasSent(student, "2026FA", "closing"));
@@ -24,7 +28,7 @@ public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) {
 
 	[Fact]
 	public async Task racing_recorders_send_one_reminder() {
-		var ledger = new ReminderLedger(postgres.NewDatabase());
+		var ledger = new ReminderLedger(_databases.New());
 		var student = Guid.NewGuid();
 
 		var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => ledger.TryRecord(student, "2026FA", "closing", "a@example.edu"))));
@@ -34,7 +38,7 @@ public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) {
 
 	[Fact]
 	public void the_audit_log_traces_a_registration_through_every_command_it_caused() {
-		var log = new CommandAuditLog(postgres.NewDatabase());
+		var log = new CommandAuditLog(_databases.New());
 		using var h = new Harness(withProcess: false);
 		var audited = new AuditingCommandPublisher(h.Bus, log);
 		h.StartProcess(audited);
@@ -55,7 +59,7 @@ public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) {
 
 	[Fact]
 	public async Task one_instance_claims_each_window_however_many_try() {
-		var claims = new JobClaims(postgres.NewDatabase());
+		var claims = new JobClaims(_databases.New());
 		var window = new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero);
 
 		var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() => (i, claims.TryClaim("job", window, $"instance-{i}", TimeSpan.FromHours(1))))));
@@ -71,7 +75,7 @@ public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) {
 
 	[Fact]
 	public void a_window_given_in_a_local_offset_is_the_same_window() {
-		var claims = new JobClaims(postgres.NewDatabase());
+		var claims = new JobClaims(_databases.New());
 		var local = new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.FromHours(-5));
 
 		Assert.True(claims.TryClaim("job", local, "a", TimeSpan.FromHours(1)));
@@ -82,7 +86,7 @@ public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) {
 
 	[Fact]
 	public void an_unfinished_claim_is_taken_over_once_its_lease_lapses_and_a_finished_one_never() {
-		var claims = new JobClaims(postgres.NewDatabase());
+		var claims = new JobClaims(_databases.New());
 		var window = new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero);
 		Assert.True(claims.TryClaim("held", window, "a", TimeSpan.FromHours(1)));
 		Assert.True(claims.TryClaim("lapsed", window, "a", TimeSpan.Zero));
@@ -100,7 +104,7 @@ public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) {
 
 	[Fact]
 	public async Task racing_takers_of_a_lapsed_claim_produce_one_holder() {
-		var claims = new JobClaims(postgres.NewDatabase());
+		var claims = new JobClaims(_databases.New());
 		var window = new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero);
 		claims.TryClaim("job", window, "crashed", TimeSpan.Zero);
 
@@ -113,7 +117,7 @@ public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) {
 	/// <summary>A close left unsent leaves the window unfinished; the next run, after the lease, closes what is left.</summary>
 	[Fact]
 	public void a_close_job_with_unsent_closes_stays_unfinished_until_a_later_run_completes_it() {
-		var data = postgres.NewDatabase();
+		var data = _databases.New();
 		using var h = new Harness(new PostgresProjectionDb(data));
 		var timetable = h.StartTimetable();
 		var schedules = new[] { h.Open(), h.Open(), h.Open() };
@@ -137,7 +141,7 @@ public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) {
 
 	[Fact]
 	public void the_deadline_jobs_remind_each_student_once_and_close_each_schedule_once() {
-		var data = postgres.NewDatabase();
+		var data = _databases.New();
 		using var h = new Harness(new PostgresProjectionDb(data));
 		var timetable = h.StartTimetable();
 		var open = new[] { h.Open(), h.Open() };
@@ -175,7 +179,7 @@ public sealed class when_writing_ledgers_in_postgres(PostgresFixture postgres) {
 	/// </summary>
 	[Fact]
 	public void a_job_on_rows_still_catching_up_claims_nothing_until_they_are_current() {
-		var data = postgres.NewDatabase();
+		var data = _databases.New();
 		using var h = new Harness(new PostgresProjectionDb(data));
 		var timetable = h.StartTimetable();
 		h.Open();

@@ -19,7 +19,7 @@ public abstract class when_projecting_registrations : IDisposable {
 		_h = new Harness(newDb());
 	}
 
-	public void Dispose() => _h.Dispose();
+	public virtual void Dispose() => _h.Dispose();
 
 	private Guid Enrol(Guid schedule, Guid section) {
 		_h.Send(new RequestCourse(schedule, section));
@@ -325,4 +325,17 @@ public sealed class when_projecting_registrations_in_memory() : when_projecting_
 
 [Collection(PostgresCollection.Name)]
 // ReSharper disable once InconsistentNaming
-public sealed class when_projecting_registrations_in_postgres(PostgresFixture postgres) : when_projecting_registrations(() => new PostgresProjectionDb(postgres.NewDatabase()));
+public sealed class when_projecting_registrations_in_postgres : when_projecting_registrations {
+	private readonly TestDatabases _databases;
+
+	public when_projecting_registrations_in_postgres(PostgresFixture postgres) : this(new TestDatabases(postgres)) { }
+
+	private when_projecting_registrations_in_postgres(TestDatabases databases)
+		: base(() => new PostgresProjectionDb(databases.New())) => _databases = databases;
+
+	public override void Dispose() {
+		// The harness first: a model still running must not lose its store under it.
+		base.Dispose();
+		_databases.Dispose();
+	}
+}

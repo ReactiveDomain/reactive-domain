@@ -60,8 +60,12 @@ public sealed class when_storing_rows_in_memory : when_storing_rows {
 
 [Collection(PostgresCollection.Name)]
 // ReSharper disable once InconsistentNaming
-public sealed class when_storing_rows_in_postgres(PostgresFixture postgres) : when_storing_rows {
-	protected override IProjectionDb NewDb() => new PostgresProjectionDb(postgres.NewDatabase());
+public sealed class when_storing_rows_in_postgres(PostgresFixture postgres) : when_storing_rows, IDisposable {
+	private readonly TestDatabases _databases = new(postgres);
+
+	protected override IProjectionDb NewDb() => new PostgresProjectionDb(_databases.New());
+
+	public void Dispose() => _databases.Dispose();
 
 	/// <summary>Postgres does not let the duplicate in: the expression index is the natural key, case and all.</summary>
 	[Fact]
