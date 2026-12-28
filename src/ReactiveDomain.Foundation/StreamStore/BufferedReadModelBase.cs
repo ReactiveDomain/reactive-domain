@@ -189,6 +189,17 @@ public abstract class BufferedReadModelBase : ReadModelBase {
 		});
 	}
 
+	internal override void BeforeLiveCallback() {
+		if (!_storeLive || !NoStreamsPending || !IsLive.IsCompleted)
+			return;
+		try {
+			FlushOwed(checkpointsAlone: true);
+		} catch (Exception ex) {
+			// The callback still runs, as it would behind any other flush that threw; the buffers keep the rows.
+			Log.ErrorException(ex, "{0} flush ahead of an OnceLive callback failed.", GetType().Name);
+		}
+	}
+
 	internal override void AfterDequeue() {
 		// Not while a transition is still in flight: its retry completes IsLive only if the flush is its own.
 		if (!_storeLive || !NoStreamsPending || !IsLive.IsCompleted || MessageCount != 0)

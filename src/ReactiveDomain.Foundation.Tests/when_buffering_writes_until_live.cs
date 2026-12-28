@@ -186,6 +186,28 @@ public sealed class when_buffering_writes_until_live : IClassFixture<StreamStore
 	}
 
 	[Fact]
+	public async Task a_once_live_callback_runs_after_everything_ahead_of_it_is_written() {
+		var stream = NewStream();
+		using var handlerGate = new ManualResetEventSlim(false);
+		var rm = Track(new BufferedTestReadModel(_configured, handlerGate));
+		rm.StartAsync(stream);
+		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		// Held on the first so the callback is queued behind both events, with the queue never empty between.
+		Append(stream, new RowChanged(GatedKey, "parked"), new NothingChanged());
+		Assert.True(rm.Parked.Wait(TestTimeouts.ThrottleWaitFor));
+		AssertEx.IsOrBecomesTrue(() => rm.GetCheckpoint().Single().Version == 1, TestTimeouts.ThrottleWaitFor);
+		var written = -1;
+		var once = rm.OnceLive(() => written = rm.Flushes.Count);
+
+		handlerGate.Set();
+		await once.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		Assert.Equal(1, written);
+		Assert.Equal(1, Assert.Single(rm.Flushes[0].Checkpoints).Version);
+	}
+
+	[Fact]
 	public async Task dispose_cancels_a_transition_that_is_still_retrying() {
 		var stream = NewStream();
 		Append(stream, Rows(0, 3));
