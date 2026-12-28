@@ -22,7 +22,9 @@ public sealed class PostgresFixture : IAsyncLifetime {
 
 	public PostgresFixture() {
 		if (string.IsNullOrWhiteSpace(_server))
-			_container = new PostgreSqlBuilder("postgres:16-alpine").Build();
+			_container = new PostgreSqlBuilder("postgres:16-alpine")
+				.WithCommand("-c", "max_connections=250")
+				.Build();
 	}
 
 	private string ConnectionString => _container?.GetConnectionString() ?? _server!;
@@ -40,7 +42,15 @@ public sealed class PostgresFixture : IAsyncLifetime {
 	public NpgsqlDataSource NewEmptyDatabase() {
 		var schema = $"t_{Guid.NewGuid():N}";
 		Execute($"CREATE SCHEMA {schema}");
-		var builder = new NpgsqlConnectionStringBuilder(ConnectionString) { SearchPath = schema };
+		// Every test's data source lives until the fixture is disposed, so one run holds dozens of
+		// pools against one small server. Idle connections must go back fast or the server's
+		// connection cap is reached mid-run.
+		var builder = new NpgsqlConnectionStringBuilder(ConnectionString) {
+			SearchPath = schema,
+			MaxPoolSize = 20,
+			ConnectionIdleLifetime = 3,
+			ConnectionPruningInterval = 1
+		};
 		var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
 		lock (_databases)
 			_databases.Add((schema, dataSource));
