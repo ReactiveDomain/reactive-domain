@@ -152,7 +152,7 @@ public sealed class CatchUpConnection(IConfiguredConnection inner) : IConfigured
 		}
 		if (laggards.Count > 0) { return laggards; }
 		foreach (var rm in readModels) {
-			if (!rm.Idle || rm.MessageCount != 0) {
+			if (!rm.Drained) {
 				laggards.Add($"queue {rm.GetType().Name} (count {rm.MessageCount})");
 			}
 		}

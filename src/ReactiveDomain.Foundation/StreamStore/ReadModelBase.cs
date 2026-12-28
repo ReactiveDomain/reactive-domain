@@ -22,6 +22,14 @@ public abstract class ReadModelBase :
 	public int MessageCount => _queue.MessageCount;
 	public bool Idle => _queue.Idle;
 
+	/// <summary>True once every message queued before the call has been handled.</summary>
+	internal bool Drained => IsDrained(() => MessageCount, () => Idle);
+
+	// The count must be read first. The queue thread clears Idle before it dequeues, so an empty
+	// queue followed by Idle means the last message was handled. Read the other way round, a message
+	// dequeued between the two reads is reported drained while its handler is still running.
+	internal static bool IsDrained(Func<int> messageCount, Func<bool> idle) => messageCount() == 0 && idle();
+
 	// Readers complete when the queue has caught up — or when the model is disposed, so a
 	// dispose mid-read cannot leave the reader spinning against a stopped queue.
 	private bool ReadCompleted => Idle || _disposed;
