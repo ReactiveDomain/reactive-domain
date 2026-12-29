@@ -125,10 +125,43 @@ public class CommandManager :
 		}
 	}
 
+	// The pooled source is the default; the switch is the revert path while it stabilizes.
+	private static readonly bool UseTcsCompletionSource =
+		AppContext.TryGetSwitch("ReactiveDomain.Messaging.UseTaskCompletionSourceForCommands", out var useTcs) && useTcs;
+
 	public TaskCompletionSource<CommandResponse> RegisterCommandAsync(
 		ICommand command,
 		TimeSpan? ackTimeout = null,
 		TimeSpan? responseTimeout = null) {
+		// Completed on this subscriber's queue thread, which pumps every in-flight command's ack and
+		// response; a continuation run inline here would stall all of them.
+		var tcs = new TaskCompletionSource<CommandResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+		Register(command, new TcsCommandCompletionSource(tcs), ackTimeout, responseTimeout);
+		return tcs;
+	}
+
+	/// <summary>
+	/// Registers the command and returns its response source: pooled by default, TCS-backed when the
+	/// revert switch is set or when nothing will consume it (a pooled source only recycles through
+	/// its consumer, so a fire-and-forget registration must not rent one).
+	/// </summary>
+	internal ICommandCompletionSource RegisterCommandCore(
+		ICommand command,
+		TimeSpan? ackTimeout,
+		TimeSpan? responseTimeout,
+		bool expectsConsumer) {
+		var source = expectsConsumer && !UseTcsCompletionSource
+			? (ICommandCompletionSource)PooledCommandCompletionSource.Rent()
+			: new TcsCommandCompletionSource();
+		Register(command, source, ackTimeout, responseTimeout);
+		return source;
+	}
+
+	private void Register(
+		ICommand command,
+		ICommandCompletionSource source,
+		TimeSpan? ackTimeout,
+		TimeSpan? responseTimeout) {
 		if (_disposed) {
 			throw new ObjectDisposedException(nameof(CommandManager));
 		}
@@ -138,12 +171,9 @@ public class CommandManager :
 		if (_pendingCommands.ContainsKey(command.MsgId))
 			throw new CommandException($"Command tracker already registered for this Command {command.GetType().Name} Id {command.MsgId}.", command);
 
-		// Completed on this subscriber's queue thread, which pumps every in-flight command's ack and
-		// response; a continuation run inline here would stall all of them.
-		var tcs = new TaskCompletionSource<CommandResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
 		var tracker = new CommandTracker(
 			command,
-			tcs,
+			source,
 			() => {
 				if (_pendingCommands.TryRemove(command.MsgId, out var tr))
 					tr.Dispose();
@@ -158,14 +188,11 @@ public class CommandManager :
 			_timeoutBus,
 			SlowCommandThreshold);
 		if (_pendingCommands.TryAdd(command.MsgId, tracker)) {
-			return tcs;
+			return;
 		}
 		//Add failed, cleanup & throw
 		tracker.Dispose();
-		tcs.SetResult(new Canceled(command));
-		tcs.SetCanceled();
 		throw new CommandException($"Failed to register command tracker for this Command {command.GetType().Name} Id {command.MsgId}.", command);
-
 	}
 
 	public void Handle(CommandResponse message) {
