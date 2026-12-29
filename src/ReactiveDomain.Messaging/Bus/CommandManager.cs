@@ -136,7 +136,9 @@ public class CommandManager :
 		// Completed on this subscriber's queue thread, which pumps every in-flight command's ack and
 		// response; a continuation run inline here would stall all of them.
 		var tcs = new TaskCompletionSource<CommandResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-		Register(command, new TcsCommandCompletionSource(tcs), ackTimeout, responseTimeout);
+		// The caller publishes the command itself, so nothing signals BeginDispatch: the ack window
+		// opens at registration, as it always has on this path.
+		Register(command, new TcsCommandCompletionSource(tcs), ackTimeout, responseTimeout, deferAck: false);
 		return tcs;
 	}
 
@@ -145,13 +147,15 @@ public class CommandManager :
 	/// by default, TCS-backed when the revert switch is set or when nothing will consume it (a pooled
 	/// source only recycles through its consumer, so a fire-and-forget registration must not rent
 	/// one). The pooled awaitable is minted here, inside the rent, so no second consumer handle for
-	/// the lifetime can exist.
+	/// the lifetime can exist. With <paramref name="deferAck"/> the ack window opens at
+	/// <see cref="BeginDispatch"/> instead of here.
 	/// </summary>
 	internal ValueTask<CommandResponse> RegisterCommandCore(
 		ICommand command,
 		TimeSpan? ackTimeout,
 		TimeSpan? responseTimeout,
-		bool expectsConsumer) {
+		bool expectsConsumer,
+		bool deferAck) {
 		ICommandCompletionSource source;
 		ValueTask<CommandResponse> response;
 		if (expectsConsumer && !UseTcsCompletionSource) {
@@ -161,15 +165,25 @@ public class CommandManager :
 			source = tcs;
 			response = new ValueTask<CommandResponse>(tcs.Task);
 		}
-		Register(command, source, ackTimeout, responseTimeout);
+		Register(command, source, ackTimeout, responseTimeout, deferAck);
 		return response;
+	}
+
+	/// <summary>
+	/// Opens the registered command's ack window: from here its handler has the ack timeout to pick it
+	/// up. Called by the dispatcher as it hands the command to the bus; unknown commands are ignored.
+	/// </summary>
+	internal void BeginDispatch(ICommand command) {
+		if (_pendingCommands.TryGetValue(command.MsgId, out var tracker))
+			tracker.ArmAckTimeout();
 	}
 
 	private void Register(
 		ICommand command,
 		ICommandCompletionSource source,
 		TimeSpan? ackTimeout,
-		TimeSpan? responseTimeout) {
+		TimeSpan? responseTimeout,
+		bool deferAck) {
 		if (_disposed) {
 			throw new ObjectDisposedException(nameof(CommandManager));
 		}
@@ -194,7 +208,8 @@ public class CommandManager :
 			ackTimeout ?? AckTimeout,
 			responseTimeout ?? ResponseTimeout,
 			_timeoutBus,
-			SlowCommandThreshold);
+			SlowCommandThreshold,
+			deferAck);
 		if (_pendingCommands.TryAdd(command.MsgId, tracker)) {
 			return;
 		}

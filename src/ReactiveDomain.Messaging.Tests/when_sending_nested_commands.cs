@@ -69,8 +69,8 @@ public sealed class when_sending_nested_commands : IDisposable {
 		}
 	}
 
-	private Dispatcher NewDispatcher(uint queueCount, [CallerMemberName] string name = "") {
-		var dispatcher = new Dispatcher(name, queueCount, false, defaultAckTimeout: AckTimeout, defaultResponseTimeout: ResponseTimeout);
+	private Dispatcher NewDispatcher(uint queueCount, int? maxInFlight = null, [CallerMemberName] string name = "") {
+		var dispatcher = new Dispatcher(name, queueCount, false, defaultAckTimeout: AckTimeout, defaultResponseTimeout: ResponseTimeout, maxInFlight: maxInFlight);
 		_disposables.Add(dispatcher);
 		return dispatcher;
 	}
@@ -106,7 +106,9 @@ public sealed class when_sending_nested_commands : IDisposable {
 	[Fact]
 	public async Task every_queue_thread_busy_with_a_parent_still_completes() {
 		const int queueCount = 3;
-		var dispatcher = NewDispatcher(queueCount);
+		// Every parent must hold a slot at once for the countdown to open: on a machine with fewer
+		// cores than parents the default maxInFlight breaks that premise, so it is pinned here.
+		var dispatcher = NewDispatcher(queueCount, maxInFlight: queueCount);
 		using var allParentsStarted = new CountdownEvent(queueCount);
 		var handlers = new Handlers(dispatcher, SendKind.TrySend) {
 			BeforeSendingChild = () => {

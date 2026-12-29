@@ -113,6 +113,34 @@ public sealed class when_nesting_sends_under_bounded_dispatch : IDisposable {
 		Assert.False(childHadRunWhenSendFailed);
 	}
 
+	/// <summary>
+	/// A non-affine command's ack window opens when it is handed to the bus, not at the send: held out
+	/// of the one admission slot past its whole ack timeout, it completes once the slot frees instead
+	/// of failing as unhandled. Admission wait is global scheduling, not the command's queue — only a
+	/// queue-affine command's lane wait counts against its ack timeout.
+	/// </summary>
+	[Fact]
+	public async Task admission_wait_does_not_count_against_the_ack_timeout() {
+		var dispatcher = NewDispatcher();
+		using var blockerStarted = new ManualResetEventSlim();
+		using var releaseBlocker = new ManualResetEventSlim();
+		dispatcher.Subscribe(new AdHocTypedCommandHandler<TestCommands.Command1, CommandResponse>(blocker => {
+			blockerStarted.Set();
+			releaseBlocker.Wait(ResponseTimeout);
+			return blocker.Succeed();
+		}));
+		dispatcher.Subscribe(new AdHocTypedCommandHandler<TestCommands.Command2, CommandResponse>(held => held.Succeed()));
+
+		var blocker = dispatcher.SendAsync(new TestCommands.Command1());
+		Assert.True(blockerStarted.Wait(ResponseTimeout));
+		var held = dispatcher.SendAsync(new TestCommands.Command2());
+		await Task.Delay(AckTimeout * 2);
+		releaseBlocker.Set();
+
+		Assert.IsType<Success>(await held);
+		Assert.IsType<Success>(await blocker);
+	}
+
 	public void Dispose() {
 		foreach (var disposable in _disposables)
 			disposable.Dispose();

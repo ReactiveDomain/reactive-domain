@@ -30,8 +30,7 @@ public sealed class can_handle_multiple_publisher_threads_queued {
 
 		AssertEx.IsOrBecomesTrue(
 			() => _msgCount == Count,
-			1000,
-			$"Expected message count to be {Count} Messages, found {_msgCount}");
+			msg: $"Expected message count to be {Count} Messages, found {_msgCount}");
 	}
 
 	[Fact]
@@ -54,8 +53,7 @@ public sealed class can_handle_multiple_publisher_threads_queued {
 
 		AssertEx.IsOrBecomesTrue(
 			() => _cmdCount == Count,
-			1000,
-			$"Expected Command count to be {Count} Commands, found {_cmdCount}");
+			msg: $"Expected Command count to be {Count} Commands, found {_cmdCount}");
 	}
 
 }

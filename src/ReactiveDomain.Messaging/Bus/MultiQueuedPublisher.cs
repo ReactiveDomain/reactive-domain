@@ -47,7 +47,10 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 	/// <param name="slowCmdThreshold">Diagnostic only: a command whose round trip exceeds this is logged
 	/// as slow. It is not a timeout and has no bearing on when a command fails.</param>
 	/// <param name="defaultAckTimeout">The ack timeout for commands sent without an explicit one.
-	/// Resolution is per-send, then this, then <see cref="CommandManager.DefaultAckTimeout"/>.</param>
+	/// Resolution is per-send, then this, then <see cref="CommandManager.DefaultAckTimeout"/>. For a
+	/// non-affine command the window opens when it is handed to the bus, so time awaiting admission
+	/// counts only against the response timeout; for a queue-affine command it opens at the send, so
+	/// the ack timeout surfaces congestion on the key whose ordering the sender opted into.</param>
 	/// <param name="defaultResponseTimeout">The response timeout for commands sent without an explicit
 	/// one — including sends nested inside a command handler, which have no send site to pass one from.
 	/// Resolution is per-send, then this, then <see cref="CommandManager.DefaultResponseTimeout"/>.</param>
@@ -111,7 +114,7 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 
 	public void Publish(IMessage message) {
 		if (_affineLanes is null) {
-			_bus.Publish(message);
+			PublishToBus(message);
 			return;
 		}
 		if (message is IQueueAffineMessage affine) {
@@ -174,12 +177,23 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 	private async Task DispatchToBusAsync(IMessage message, int? laneIndex) {
 		var scope = DispatchScope.Push(this, laneIndex);
 		try {
-			_bus.Publish(message);
+			PublishToBus(message);
 		} finally {
 			// The scope stays with handler continuations that captured it; only this flow is cleared.
 			DispatchScope.Pop(scope);
 		}
 		await scope.WhenAllHandlers().ConfigureAwait(false);
+	}
+
+	/// <summary>
+	/// Hands the message to the bus, opening a tracked command's ack window first when registration
+	/// deferred it: from here its handler has the ack timeout to pick it up, so time awaiting admission
+	/// cannot fail a non-affine command as unhandled. A no-op for a window already open.
+	/// </summary>
+	private void PublishToBus(IMessage message) {
+		if (message is ICommand command)
+			_manager.BeginDispatch(command);
+		_bus.Publish(message);
 	}
 
 	/// <summary>Counts a message shutdown dropped, and fails it through the manager when it is a command.</summary>
@@ -309,7 +323,13 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 			// A null here is the send site declining to choose; the manager resolves it against the
 			// bus default and then against RD's documented constant. No diagnostic threshold is
 			// consulted along the way.
-			pending = _manager.RegisterCommandCore(command, ackTimeout, responseTimeout, expectsConsumer);
+			// A non-affine command's ack window opens when it is handed to the bus: admission wait is
+			// global scheduling, not its queue, so it cannot fail the command as unhandled. An affine
+			// command's window opens here — its lane is the arrival-order queue the sender opted into,
+			// so lane wait is congestion the ack timeout is meant to surface, and a nested same-lane
+			// send keeps failing on its ack timeout instead of waiting out the response timeout.
+			pending = _manager.RegisterCommandCore(command, ackTimeout, responseTimeout, expectsConsumer,
+				deferAck: command is not IQueueAffineMessage);
 		} catch (CommandException) {
 			throw;
 		} catch (Exception ex) {
@@ -328,7 +348,7 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 			// goes to the lane that serializes its key in arrival order, even though a blocking
 			// nested send of one can then wait behind its own sender.
 			if (inline && ReferenceEquals(DispatchScope.Current?.Publisher, this) && command is not IQueueAffineMessage)
-				_bus.Publish(command);
+				PublishToBus(command);
 			else
 				Publish(command);
 		} catch (Exception ex) {

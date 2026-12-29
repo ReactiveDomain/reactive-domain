@@ -431,7 +431,13 @@ The pieces the constraints have already fixed, assembled; the forks below are ru
   without inline it has the same slot cycle as fixed workers (see the worked deadlock).
 - **Lifecycle.** Register tracker → write to lane (admission) → dispatch → ack → handler →
   response → tracker completes → `SendAsync` awaiter resumes. Timeout machinery (`LaterService`,
-  the timeout bus) unchanged and private; `AckTimeout` keeps covering time-in-queue. The tracker's
+  the timeout bus) unchanged and private. The ack window splits by route: a non-affine command's
+  opens when the dispatcher hands it to the bus — admission wait is global scheduling, not the
+  command's queue, so a small or saturated machine cannot fail queued commands as unhandled (the
+  2-core CI runners proved the alternative) — while a queue-affine command's opens at the send,
+  because its lane *is* the arrival-order queue the sender opted into and lane congestion is what
+  the ack timeout is for. The response timeout runs from registration either way, so a command that
+  never reaches the bus still fails instead of waiting forever. The tracker's
   TCS swaps for the pooled `IValueTaskSource` **in r1**, shipping with the dispatcher rework — the
   net11 runtime-async benchmark showed suspension paths trading allocation for CPU (TCS 305→451
   B/op), which argues for one migration, not two.
