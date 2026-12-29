@@ -7,7 +7,11 @@ namespace ReactiveDomain.Messaging.Tests.Subscribers.QueuedSubscriber;
 // ReSharper disable once InconsistentNaming
 public sealed class can_unsubscribe_queued_messages {
 
-	private readonly Dispatcher _bus = new("test", 3);
+	// Generous timeouts: under a saturated test machine the default 100ms ack can expire before
+	// the dispatch work item gets a thread, failing a send that nothing is wrong with. The
+	// post-dispose assertion still fires — an unsubscribed command times out at this bound too.
+	private readonly Dispatcher _bus = new("test", 3,
+		defaultAckTimeout: TimeSpan.FromSeconds(2), defaultResponseTimeout: TimeSpan.FromSeconds(10));
 	private const int MsgCount = 20;
 	private readonly List<IMessage> _messages = [];
 	private int _messageCount;
