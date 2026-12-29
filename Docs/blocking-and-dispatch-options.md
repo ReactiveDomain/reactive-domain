@@ -409,9 +409,9 @@ requirements rather than options:
   update inside the request's trace. UI push (Blazor / SignalR) rides `SubscribeToDelivery` as a
   consumer pattern, not framework work.
 
-#### The command dispatch shape (proposed)
+#### The command dispatch shape (decided — see decision 7)
 
-The pieces the constraints have already fixed, assembled, with the genuine forks marked:
+The pieces the constraints have already fixed, assembled; the forks below are ruled:
 
 - **Contract.** `IHandleCommandAsync<T>`: `Task<CommandResponse> HandleAsync(T command,
   CancellationToken ct)`. One handler per command type across both contracts (the existing rule).
@@ -420,15 +420,21 @@ The pieces the constraints have already fixed, assembled, with the genuine forks
   surface), and guarantees exactly one response (constraint 4). The token means pre-commit
   cancellation only. A sync `IHandleCommand<T>` runs on a worker and holds it — supported,
   documented as the migration state (residual 3).
-- **Lane topology.** One non-affine channel with N fixed worker tasks (bounded concurrency, stable
-  stats, natural idle detection; a worker awaiting a handler holds no thread), plus modulo-N affine
-  channels with one worker each. Capacities default unbounded (today's behavior); bounding is the
-  consumer's opt-in, `Wait` only (constraint 10) — and the bounded write is the admission-control
-  point from the pipeline section.
-- **Lifecycle.** Register tracker → write to lane (admission) → worker dequeues → ack → handler →
+- **Lane topology (as ruled).** Non-affine work is **semaphore-bounded per-message pool dispatch**
+  — maximal stealing, chosen over fixed worker tasks; idle detection and queue stats are rebuilt
+  from counters, which the `Meter`/`ActivitySource` plan already specifies. The semaphore's default
+  size is the one remaining default to confirm (`ProcessorCount` is the natural candidate). Affine
+  lanes stay modulo-N fixed channels with one worker each, `queueCount` as the knob. Channel
+  capacities default unbounded (today's behavior); bounding is the consumer's opt-in, `Wait` only
+  (constraint 10) — and the bounded write is the admission-control point from the pipeline section.
+  The per-message model is deadlock-safe only together with the inline nested-send rule below;
+  without inline it has the same slot cycle as fixed workers (see the worked deadlock).
+- **Lifecycle.** Register tracker → write to lane (admission) → dispatch → ack → handler →
   response → tracker completes → `SendAsync` awaiter resumes. Timeout machinery (`LaterService`,
   the timeout bus) unchanged and private; `AckTimeout` keeps covering time-in-queue. The tracker's
-  TCS swaps for the pooled `IValueTaskSource` as an internal change, r1 or r2.
+  TCS swaps for the pooled `IValueTaskSource` **in r1**, shipping with the dispatcher rework — the
+  net11 runtime-async benchmark showed suspension paths trading allocation for CPU (TCS 305→451
+  B/op), which argues for one migration, not two.
 - **Nested sends: the inline rule survives, on `AsyncLocal`.** Fixed workers introduce a new
   deadlock shape: an awaiting handler releases its thread but not its *worker slot*, so with all
   workers awaiting nested response-bearing sends, the nested commands starve in the channel. Per-
@@ -445,11 +451,10 @@ The pieces the constraints have already fixed, assembled, with the genuine forks
 - **Consequence for the consumer workaround:** with nested sends working under concurrency, the
   deadlock that forced repository-direct aggregate writes evaporates. Both postures become valid;
   repository-direct stays first-class (it is just the repository); nothing needs reinstating.
-- **Packaging resolves inside vNext.** The vNext major *is* the opt-in boundary (per the floor
-  decision), so the dispatcher reworks in place there — `Dispatcher` is the channel implementation,
-  no parallel types — while the current major keeps the thread-per-queue dispatcher unchanged.
-  This closes open question 1 for the vNext shape; a dual-surface Option A would still need the
-  off-by-default-modes variant.
+- **Packaging (as ruled): in place, in 0.21.0.** The version boundary is the opt-in — `Dispatcher`
+  becomes the channel implementation, no parallel types, no mode flag — while 0.20.x keeps the
+  thread-per-queue dispatcher unchanged. 0.21.0 already breaks (net8 dropped,
+  `MockStreamStoreConnection` removed), so the boundary is already doing this job.
 
 The worker-slot deadlock, worked:
 
@@ -485,9 +490,11 @@ The worker-slot deadlock, worked:
   `SendAsync` await → tracker task. The stall instrumentation specified under observability is this
   shape's detector.
 
-Forks still open for a ruling: worker-count default (and whether affine lane count N stays the
-`queueCount` knob); whether the tracker IVTS swap is r1 or r2; and confirmation that inline-on-
-`AsyncLocal` is the chosen nested-send answer given its scoped `ExecutionContext` cost.
+All four forks are ruled (decision 7): in-place packaging in 0.21.0; inline-on-`AsyncLocal`
+confirmed with the scoped `ExecutionContext` cost accepted (`TrySendAsync` keeps
+enqueue-and-return); semaphore-bounded per-message dispatch for non-affine work with affine
+modulo-N lanes on the `queueCount` knob; tracker IVTS in r1. The one default still to confirm is
+the semaphore's size (`ProcessorCount` proposed).
 
 #### The gesture → command → event pipeline
 
@@ -571,11 +578,10 @@ the opt-in is expressed — new types, or new modes on the existing types that d
 
 ## Open questions
 
-1. **Packaging for the dispatch redesign** — how the opt-in is expressed: new types alongside, or
-   new off-by-default modes on the existing types (in-place rework that changes existing behavior
-   is excluded by constraint 5).
-2. **Inline nested-send contract under async** — `AsyncLocal` detection preserving today's
-   guarantee, or a deliberately revised contract.
+Both original open questions are ruled (decision 7): packaging is in-place in 0.21.0 with the
+version boundary as the opt-in, and the nested-send contract is inline-on-`AsyncLocal`. Remaining
+to confirm: the non-affine dispatch semaphore's default size (`ProcessorCount` proposed). The
+design-review and still-to-work items tracked in their own sections stand.
 
 ## Not yet explored
 
@@ -794,3 +800,13 @@ problem/option/constraint above or is recorded as out of scope with a reason.
    HTTP/2 flow control, or not querying ahead of channel capacity. One delivery architecture,
    proven primitives, no custom scheduling. See the read-side iteration under the starvation
    options for the port details and the honest edges.
+7. **The dispatch redesign's four forks are ruled** (recorded in full under the command dispatch
+   shape): (a) packaging is **in place in 0.21.0** — the version boundary is the opt-in,
+   `Dispatcher` becomes the channel implementation with no parallel types or mode flag, 0.20.x
+   keeps thread-per-queue; (b) nested sends are **inline-on-`AsyncLocal`**, the scoped
+   `ExecutionContext`-capture cost accepted, `TrySendAsync` keeping enqueue-and-return; (c)
+   non-affine work is **semaphore-bounded per-message pool dispatch** (maximal stealing; idle and
+   stats from counters per the observability plan; deadlock-free only together with (b)), while
+   affine lanes stay modulo-N fixed channels on the `queueCount` knob; (d) the tracker's pooled
+   `IValueTaskSource` ships **in r1** with the rework. Remaining default to confirm: the
+   semaphore's size (`ProcessorCount` proposed).
