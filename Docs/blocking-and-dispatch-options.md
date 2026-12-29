@@ -511,6 +511,33 @@ runtime-async on 11, 24 cores; stopwatch-based — directions reliable, magnitud
 - Per-message allocation grows under net11's runtime-async lowering (suspension trades memory for
   CPU) — the r1 IVTS rationale showing up again at the dispatch layer.
 
+#### Shutdown and drain (the state machine the implementation codes to)
+
+Today's contract, which the channel dispatcher preserves: `Stop` finishes the message in flight and
+**abandons the rest of the queue** (the thread exits on its next loop check; queued messages are
+never handled, and their commands expire through tracker timeouts or manager disposal). The new
+machine, per publisher:
+
+1. **Running** — writes admitted (affine lanes by `TryWrite` to their channel; non-affine through
+   the admission semaphore); affine loops pumping; per-message dispatches in flight.
+2. **Stopping** (entered once; `Stop`/`Dispose` idempotent) — every channel writer is completed and
+   the semaphore admits no one new. A publish after this point is a counted no-op for plain
+   messages (today they are silently absorbed by a dead queue; the counter is the improvement) and
+   a `Fail` routed through the manager for a command (strictly better than today's silent expiry).
+3. **Draining** — each affine loop finishes its in-flight message (and, for an async handler,
+   awaits its task) and exits without reading further; already-admitted non-affine dispatches run
+   to completion. The publisher waits for loops and in-flight count with the existing bound
+   (`DefaultStopWaitTimeout`, 10s); exceeding it throws `TimeoutException` naming the lane, as
+   `QueuedHandler.Stop` does today. The self-stop rule carries over: a flow that is itself inside a
+   dispatch (the `AsyncLocal` scope is present) sets the flags and skips the wait, since waiting on
+   yourself always times out.
+4. **Stopped** — counters are final; `Idle` is true by construction.
+
+Disposal order is preserved from today's `MultiQueuedPublisher.Dispose`: later-service, manager
+(cancels every pending tracker), timeout bus, then the dispatch machinery — so responses arriving
+from still-draining handlers after manager disposal are no-ops via the pending-table miss, exactly
+as now.
+
 #### The gesture → command → event pipeline
 
 The write path stage by stage under the decided design, with the open calls each stage exposes:
