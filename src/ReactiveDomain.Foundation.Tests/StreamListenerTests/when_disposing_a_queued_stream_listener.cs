@@ -31,7 +31,9 @@ public sealed class when_disposing_a_queued_stream_listener {
 			Interlocked.Increment(ref handled);
 		}));
 		listener.Start(stream);
-		AssertEx.IsOrBecomesTrue(() => handled > 5, 10_000);
+		// IsLive sets on the reader thread once every event is queued, so the dispose below drains a
+		// full queue instead of racing the catch-up read.
+		AssertEx.IsOrBecomesTrue(() => listener.IsLive && handled > 5, 10_000);
 
 		var sw = System.Diagnostics.Stopwatch.StartNew();
 		listener.Dispose();
