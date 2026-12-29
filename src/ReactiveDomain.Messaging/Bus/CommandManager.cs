@@ -141,20 +141,28 @@ public class CommandManager :
 	}
 
 	/// <summary>
-	/// Registers the command and returns its response source: pooled by default, TCS-backed when the
-	/// revert switch is set or when nothing will consume it (a pooled source only recycles through
-	/// its consumer, so a fire-and-forget registration must not rent one).
+	/// Registers the command and returns the one awaitable that completes with its response: pooled
+	/// by default, TCS-backed when the revert switch is set or when nothing will consume it (a pooled
+	/// source only recycles through its consumer, so a fire-and-forget registration must not rent
+	/// one). The pooled awaitable is minted here, inside the rent, so no second consumer handle for
+	/// the lifetime can exist.
 	/// </summary>
-	internal ICommandCompletionSource RegisterCommandCore(
+	internal ValueTask<CommandResponse> RegisterCommandCore(
 		ICommand command,
 		TimeSpan? ackTimeout,
 		TimeSpan? responseTimeout,
 		bool expectsConsumer) {
-		var source = expectsConsumer && !UseTcsCompletionSource
-			? (ICommandCompletionSource)PooledCommandCompletionSource.Rent()
-			: new TcsCommandCompletionSource();
+		ICommandCompletionSource source;
+		ValueTask<CommandResponse> response;
+		if (expectsConsumer && !UseTcsCompletionSource) {
+			source = PooledCommandCompletionSource.Rent(out response);
+		} else {
+			var tcs = new TcsCommandCompletionSource();
+			source = tcs;
+			response = new ValueTask<CommandResponse>(tcs.Task);
+		}
 		Register(command, source, ackTimeout, responseTimeout);
-		return source;
+		return response;
 	}
 
 	private void Register(

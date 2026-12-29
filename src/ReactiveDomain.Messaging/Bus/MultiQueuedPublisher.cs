@@ -252,24 +252,24 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 	/// before this returns.
 	/// </remarks>
 	public Task<CommandResponse> SendAsync(ICommand command, TimeSpan? responseTimeout = null, TimeSpan? ackTimeout = null) {
-		ICommandCompletionSource source;
+		ValueTask<CommandResponse> pending;
 		try {
 			if (command.IsCanceled) {
 				var response = command.Canceled();
 				Publish(response);
 				return Task.FromResult(response);
 			}
-			source = Dispatch(command, responseTimeout, ackTimeout, inline: true, expectsConsumer: true);
+			pending = Dispatch(command, responseTimeout, ackTimeout, inline: true, expectsConsumer: true);
 		} catch (Exception ex) {
 			return Task.FromResult(command.Fail(ex));
 		}
-		return AwaitResponse(command, source);
+		return AwaitResponse(command, pending);
 	}
 
 	/// <summary>Maps a faulted or canceled tracker source to the <see cref="Fail"/> that <see cref="TrySend"/> would return.</summary>
-	private static async Task<CommandResponse> AwaitResponse(ICommand command, ICommandCompletionSource source) {
+	private static async Task<CommandResponse> AwaitResponse(ICommand command, ValueTask<CommandResponse> response) {
 		try {
-			return await source.Consume().ConfigureAwait(false);
+			return await response.ConfigureAwait(false);
 		} catch (Exception ex) {
 			return command.Fail(ex);
 		}
@@ -281,40 +281,38 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 		bool blocking = true,
 		TimeSpan? responseTimeout = null,
 		TimeSpan? ackTimeout = null) {
-		var source = Dispatch(command, responseTimeout, ackTimeout, inline: blocking, expectsConsumer: blocking);
+		var pending = Dispatch(command, responseTimeout, ackTimeout, inline: blocking, expectsConsumer: blocking);
 		if (!blocking) {
 			response = null;
 			return;
 		}
 		//blocking caller until result is set; GetResult rethrows the tracker's exception with its stack intact
-		response = source.Consume().AsTask().GetAwaiter().GetResult();
+		response = pending.AsTask().GetAwaiter().GetResult();
 	}
 
 	/// <summary>
-	/// Registers the command's tracker and publishes the command; the returned source completes with
-	/// the response. <paramref name="inline"/> is true for the sends whose caller consumes the
+	/// Registers the command's tracker and publishes the command; the returned awaitable completes
+	/// with the response. <paramref name="inline"/> is true for the sends whose caller consumes the
 	/// response, which run the handler on this flow when it is already inside one of this publisher's
 	/// dispatches, and false for fire-and-forget. <paramref name="expectsConsumer"/> says whether the
-	/// caller will consume the source — a pooled source recycles only through its consumer.
+	/// caller will consume the response — a pooled source recycles only through its consumer.
 	/// </summary>
-	private ICommandCompletionSource Dispatch(
+	private ValueTask<CommandResponse> Dispatch(
 		ICommand command,
 		TimeSpan? responseTimeout,
 		TimeSpan? ackTimeout,
 		bool inline,
 		bool expectsConsumer) {
 
-		ICommandCompletionSource? source = null;
+		ValueTask<CommandResponse> pending;
 		try {
 			// A null here is the send site declining to choose; the manager resolves it against the
 			// bus default and then against RD's documented constant. No diagnostic threshold is
 			// consulted along the way.
-			source = _manager.RegisterCommandCore(command, ackTimeout, responseTimeout, expectsConsumer);
-		} catch (CommandException ex) {
-			source?.TrySetResult(command.Fail(ex));
+			pending = _manager.RegisterCommandCore(command, ackTimeout, responseTimeout, expectsConsumer);
+		} catch (CommandException) {
 			throw;
 		} catch (Exception ex) {
-			source?.TrySetResult(command.Fail(ex));
 			throw new CommandException("Error executing command: ", ex, command);
 		}
 		try {
@@ -334,13 +332,13 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 			else
 				Publish(command);
 		} catch (Exception ex) {
-			// Not source.TrySetResult: completing the source around the tracker strands the tracker
-			// in the manager's pending list, and the later timeouts cannot cancel an already-completed
-			// source.
+			// Through the manager, not the source: completing the source around the tracker strands
+			// the tracker in the manager's pending list, and the later timeouts cannot cancel an
+			// already-completed source.
 			_manager.Handle(command.Fail(ex));
 			throw;
 		}
-		return source;
+		return pending;
 	}
 
 	protected virtual void Dispose(bool disposing) {
