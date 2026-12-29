@@ -125,27 +125,41 @@ public sealed class when_sending_nested_commands : IDisposable {
 	/// <summary>
 	/// TrySendAsync promises to enqueue and return. Run inline instead, the child's whole duration
 	/// would land inside the sender's round trip, and a child that blocks on state its sender releases
-	/// after the call would hang the queue thread.
+	/// after the call would hang. The child here is gated on exactly that state, so an inlined send
+	/// can never pass.
 	/// </summary>
 	[Fact]
-	public void a_nested_fire_and_forget_returns_before_the_child_runs() {
+	public void a_nested_fire_and_forget_returns_without_waiting_for_the_child() {
 		var dispatcher = NewDispatcher(1);
+		using var parentReturnedFromSend = new ManualResetEventSlim();
 		var handlers = new NestedHandlers(dispatcher, d => {
-			d.TrySendAsync(new TestCommands.Command2());
+			d.TrySendAsync(new GatedCommand(parentReturnedFromSend, ResponseTimeout));
+			parentReturnedFromSend.Set();
 			return null;
 		});
+		dispatcher.Subscribe<GatedCommand>(new AdHocTypedCommandHandler<GatedCommand, CommandResponse>(child => {
+			child.Gate.Wait(child.GateTimeout);
+			return child.Succeed();
+		}));
 
+		var started = System.Diagnostics.Stopwatch.GetTimestamp();
 		dispatcher.TrySend(new TestCommands.Command1(), out var response);
 
 		Assert.IsType<Success>(response);
-		Assert.False(handlers.ChildRanDuringParent);
-		AssertEx.IsOrBecomesTrue(() => handlers.ChildThreadId != 0, ResponseTimeout, "the child was never handled");
+		// An inlined child would wait on the gate its own sender only opens after the send returns,
+		// and the round trip would eat the whole gate timeout.
+		Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(5),
+			"the fire-and-forget send waited for its child");
 	}
 
+	private sealed record GatedCommand(ManualResetEventSlim Gate, TimeSpan GateTimeout) : Command;
+
 	/// <summary>
-	/// The queues are what serialize a queue-affine command against its key, so a nested one is never
-	/// pulled inline; with one queue that means it waits behind its blocked sender and the send fails.
-	/// Affinity is preserved over liveness.
+	/// The lanes are what serialize a queue-affine command against its key, so a nested one is never
+	/// pulled inline onto its sender's flow — it runs on its lane, even with every lane and slot
+	/// otherwise idle. The non-affine parent holds an admission slot, not a lane, so the child's lane
+	/// is free and the nested send completes. (A sender that holds the child's own lane is the case
+	/// that fails instead; <c>when_nesting_sends_under_bounded_dispatch</c> pins it.)
 	/// </summary>
 	[Fact]
 	public void a_nested_blocking_send_of_a_queue_affine_command_stays_on_its_queue() {
@@ -157,8 +171,9 @@ public sealed class when_sending_nested_commands : IDisposable {
 
 		dispatcher.TrySend(new TestCommands.Command1(), out var response);
 
-		Assert.IsType<Fail>(response);
-		Assert.False(handlers.ChildRanDuringParent);
+		Assert.IsType<Success>(response);
+		Assert.True(handlers.ChildRanDuringParent);
+		Assert.NotEqual(handlers.ParentThreadId, handlers.ChildThreadId);
 	}
 
 	[Fact]
@@ -186,6 +201,7 @@ public sealed class when_sending_nested_commands : IDisposable {
 	private sealed class NestedHandlers : IHandleCommand<TestCommands.Command1>, IHandleCommand<TestCommands.Command2>, IHandleCommand<AffineCommand> {
 		private readonly IDispatcher _dispatcher;
 		private readonly Func<IDispatcher, CommandResponse?> _sendChild;
+		private int _parentThreadId;
 		private int _childThreadId;
 
 		public NestedHandlers(IDispatcher dispatcher, Func<IDispatcher, CommandResponse?> sendChild) {
@@ -196,11 +212,14 @@ public sealed class when_sending_nested_commands : IDisposable {
 			dispatcher.Subscribe<AffineCommand>(this);
 		}
 
+		public int ParentThreadId => Volatile.Read(ref _parentThreadId);
+
 		public int ChildThreadId => Volatile.Read(ref _childThreadId);
 
 		public bool ChildRanDuringParent { get; private set; }
 
 		public CommandResponse Handle(TestCommands.Command1 parent) {
+			Volatile.Write(ref _parentThreadId, Environment.CurrentManagedThreadId);
 			var childResponse = _sendChild(_dispatcher);
 			ChildRanDuringParent = ChildThreadId != 0;
 			return childResponse is null or Success

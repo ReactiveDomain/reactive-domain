@@ -72,6 +72,12 @@ public class PolicyDispatcher : IDispatcher {
 	void ICommandSubscriber.Unsubscribe<T>(IHandleCommand<T> handler) {
 		_dispatcher.Unsubscribe(handler);
 	}
+	IDisposable ICommandSubscriber.Subscribe<T>(IHandleCommandAsync<T> handler) {
+		return _dispatcher.Subscribe(handler);
+	}
+	void ICommandSubscriber.Unsubscribe<T>(IHandleCommandAsync<T> handler) {
+		_dispatcher.Unsubscribe(handler);
+	}
 	void ISubscriber.Unsubscribe<T>(IHandle<T> handler) {
 		_dispatcher.Unsubscribe(handler);
 	}

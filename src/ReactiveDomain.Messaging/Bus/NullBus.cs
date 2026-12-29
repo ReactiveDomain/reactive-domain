@@ -47,6 +47,11 @@ public class NullBus : IDispatcher {
 
 	public virtual void Unsubscribe<T>(IHandleCommand<T> handler) where T : class, ICommand { }
 
+	public virtual IDisposable Subscribe<T>(IHandleCommandAsync<T> handler) where T : class, ICommand
+		=> Disposable.Empty;
+
+	public virtual void Unsubscribe<T>(IHandleCommandAsync<T> handler) where T : class, ICommand { }
+
 	public void Dispose() {
 		Dispose(true);
 		GC.SuppressFinalize(this);
