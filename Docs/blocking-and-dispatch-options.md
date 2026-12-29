@@ -496,6 +496,21 @@ enqueue-and-return); semaphore-bounded per-message dispatch for non-affine work 
 modulo-N lanes on the `queueCount` knob; tracker IVTS in r1. The one default still to confirm is
 the semaphore's size (`ProcessorCount` proposed).
 
+Measured basis (drain-only harness over a pre-filled shared channel, net10/net11 with
+runtime-async on 11, 24 cores; stopwatch-based — directions reliable, magnitudes approximate):
+
+- Per-message semaphore dispatch costs roughly **2× fixed workers on suspending handlers** —
+  ~400ns and ~220–280B absolute per message (yielding handler at DOP 24: fixed ~360–370ns, permsg
+  ~750–780ns). That is 0.04% of a 1ms handler: the SEDA shape's microbenchmark edge buys nothing a
+  command path can feel, and the high-rate affine lanes stay reader loops anyway.
+- The `AsyncLocal` inline marker adds **+10–20ns and ~85B** over an unmarked yielding handler —
+  ruling (b)'s accepted cost, quantified as small.
+- DOP sweep (permsg, yielding): throughput is flat from ~cores/2 through 4× cores, so
+  `ProcessorCount` is a fine default and the semaphore's real job is **bounding in-flight state,
+  not tuning throughput** — which supports merging the concurrency knob with the admission bound.
+- Per-message allocation grows under net11's runtime-async lowering (suspension trades memory for
+  CPU) — the r1 IVTS rationale showing up again at the dispatch layer.
+
 #### The gesture → command → event pipeline
 
 The write path stage by stage under the decided design, with the open calls each stage exposes:
