@@ -11,16 +11,11 @@ public class StreamStoreSubscriptionTests : IClassFixture<StreamStoreConnectionF
 	private readonly PrefixedCamelCaseStreamNameBuilder _streamNameBuilder = new("UnitTest");
 	private readonly JsonMessageSerializer _serializer = new();
 	private readonly string _streamName;
-	private readonly UserCredentials _admin;
 	private const long True = 1;
 	private const long False = 0;
 
 
 	public StreamStoreSubscriptionTests(StreamStoreConnectionFixture fixture) {
-		_admin = fixture.AdminCredentials;
-		var mockStreamStore = new MockStreamStoreConnection(nameof(MockStreamStoreConnection));
-		mockStreamStore.Connect();
-		_stores.Add(mockStreamStore);
 		fixture.Connection.Connect();
 		_stores.Add(fixture.Connection);
 
@@ -123,15 +118,9 @@ public class StreamStoreSubscriptionTests : IClassFixture<StreamStoreConnectionF
 		};
 
 		foreach (var conn in _stores) {
-			if (conn is MockStreamStoreConnection)
-				continue;
-
 			long evtCount = 0;
 			var dropped = false;
 
-
-			//first event in a stream is copied to the $streams projection in the in-Memory ES
-			//the Mock ES does not support this projection
 			foreach (var stream in streams) {
 				var evt = new StreamCreatedTestEvent();
 				conn.AppendToStream(stream, ExpectedVersion.Any, null, _serializer.Serialize(evt));
@@ -150,8 +139,7 @@ public class StreamStoreSubscriptionTests : IClassFixture<StreamStoreConnectionF
 						Interlocked.Increment(ref evtCount);
 					}
 				},
-				(_, _) => dropped = true,
-				_admin);
+				(_, _) => dropped = true);
 
 			foreach (var stream in streams) {
 				AppendEventsForAll(5, conn, stream);
@@ -186,8 +174,7 @@ public class StreamStoreSubscriptionTests : IClassFixture<StreamStoreConnectionF
 				streamTypeName,
 				// ReSharper disable once AccessToModifiedClosure
 				_ => Interlocked.Increment(ref evtCount),
-				(_, _) => dropped = true,
-				_admin);
+				(_, _) => dropped = true);
 
 			foreach (var stream in streams) {
 				AppendEvents(5, conn, stream);
@@ -225,8 +212,7 @@ public class StreamStoreSubscriptionTests : IClassFixture<StreamStoreConnectionF
 				streamTypeName,
 				// ReSharper disable once AccessToModifiedClosure
 				_ => Interlocked.Increment(ref evtCount),
-				(_, _) => dropped = true,
-				_admin);
+				(_, _) => dropped = true);
 			AppendEvents(5, conn, streams[0]);
 			AppendEvents(5, conn, streams[1]);
 			Assert.True(conn.TryConfirmStream(streamTypeName, 12), "Stream not ready.");

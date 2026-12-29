@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Messaging;
 using ReactiveDomain.Testing.EventStore;
@@ -6,16 +7,15 @@ using Xunit;
 namespace ReactiveDomain.Testing.Tests.StreamStore;
 
 // A position resumes the log the way a checkpoint resumes a stream: it names what has been seen, so
-// what comes back is what follows it. Nothing exercised this before — the only caller in the tree
-// passes Position.Start, where every arithmetic error here happens to cancel out.
+// what comes back is what follows it.
 // ReSharper disable once InconsistentNaming
-public class when_subscribing_to_all_from_a_position {
-	private readonly MockStreamStoreConnection _conn;
+public class when_subscribing_to_all_from_a_position : IDisposable {
+	private readonly GrpcConnectionWrapper _conn;
 	private readonly JsonMessageSerializer _serializer = new();
 	private readonly string _stream = $"allPositionTest-{Guid.NewGuid():N}";
 
 	public when_subscribing_to_all_from_a_position() {
-		_conn = new MockStreamStoreConnection(nameof(when_subscribing_to_all_from_a_position));
+		_conn = StreamStoreTestHost.CreateConnection(nameof(when_subscribing_to_all_from_a_position));
 		_conn.Connect();
 		for (var i = 0; i < 4; i++) {
 			_conn.AppendToStream(_stream, ExpectedVersion.Any, null,
@@ -23,17 +23,18 @@ public class when_subscribing_to_all_from_a_position {
 		}
 	}
 
+	public void Dispose() => _conn.Dispose();
+
 	private List<RecordedEvent> ReadAllFrom(Position from) {
 		var seen = new List<RecordedEvent>();
-		using (_conn.SubscribeToAllFrom(from, e => seen.Add(e))) { }
+		using var caughtUp = new ManualResetEventSlim();
+		using (_conn.SubscribeToAllFrom(from, e => seen.Add(e), liveProcessingStarted: () => caughtUp.Set())) {
+			Assert.True(caughtUp.Wait(TestTimeouts.ThrottleWaitFor), "the subscription never caught up");
+		}
 		return seen;
 	}
 
-	private List<RecordedEvent> Everything() {
-		var seen = new List<RecordedEvent>();
-		using (_conn.SubscribeToAll(e => seen.Add(e))) { }
-		return seen;
-	}
+	private List<RecordedEvent> Everything() => ReadAllFrom(Position.Start);
 
 	[Fact]
 	public void the_start_of_the_log_yields_every_entry() {

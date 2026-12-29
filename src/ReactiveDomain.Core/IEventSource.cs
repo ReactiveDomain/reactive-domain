@@ -51,6 +51,18 @@ public interface IEventSource {
 	void TakeEvents(Action<object[]> persist) => persist(TakeEvents());
 
 	/// <summary>
+	/// Hands the recorded events to <paramref name="persist"/> and takes them only once its task completes.
+	/// </summary>
+	/// <remarks>
+	/// The awaitable form of <see cref="TakeEvents(Action{object[]})"/>, with the same guarantee when
+	/// <paramref name="persist"/> throws or is cancelled, and the same caveat: the default implementation
+	/// takes first, so implementers should override it. Until the returned task completes the caller must
+	/// leave this instance alone.
+	/// </remarks>
+	/// <param name="persist">Receives the recorded events; its normal completion commits the take.</param>
+	Task TakeEventsAsync(Func<object[], Task> persist) => persist(TakeEvents());
+
+	/// <summary>
 	/// Indicates whether this instance has any recorded events.
 	/// </summary>
 	bool HasRecordedEvents { get; }

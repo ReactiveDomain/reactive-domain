@@ -7,7 +7,7 @@ namespace ReactiveDomain.Foundation.Tests;
 
 /// <summary>
 /// Covers <see cref="BufferedReadModelBase"/>: no writes during catch-up, one flush at the live
-/// transition, then one per event — each handed the checkpoints of exactly what it covers.
+/// transition, then one each time the queue empties — each handed the checkpoints of exactly what it covers.
 /// </summary>
 // ReSharper disable once InconsistentNaming
 public sealed class when_buffering_writes_until_live : IClassFixture<StreamStoreConnectionFixture>, IDisposable {
@@ -77,20 +77,55 @@ public sealed class when_buffering_writes_until_live : IClassFixture<StreamStore
 	}
 
 	[Fact]
-	public async Task an_event_that_changes_nothing_does_not_flush() {
+	public async Task an_event_that_changes_nothing_saves_its_checkpoint_once_the_queue_empties() {
 		var stream = NewStream();
 		var rm = Track(new BufferedTestReadModel(_configured));
 		rm.StartAsync(stream);
 		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
 
-		Append(stream, new NothingChanged(), new NothingChanged(), new RowChanged(1, "row 1"));
+		Append(stream, new NothingChanged());
 
-		// The flush follows the handler, so waiting on the handled count could observe the gap between.
 		AssertEx.IsOrBecomesTrue(() => rm.Flushes.Count == 1, TestTimeouts.ThrottleWaitFor);
 		var flush = rm.Flushes[0];
-		Assert.Equal(3, rm.Handled);
-		Assert.Equal([1], flush.Rows.Keys);
-		Assert.Equal(2, Assert.Single(flush.Checkpoints).Version); // the checkpoint still covers the two no-ops
+		Assert.Empty(flush.Rows);
+		Assert.Equal(0, Assert.Single(flush.Checkpoints).Version);
+	}
+
+	[Fact]
+	public async Task a_history_of_events_that_change_nothing_saves_its_checkpoint_at_the_transition() {
+		var stream = NewStream();
+		Append(stream, new NothingChanged(), new NothingChanged());
+		var rm = Track(new BufferedTestReadModel(_configured));
+
+		rm.StartAsync(stream);
+		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		var flush = Assert.Single(rm.Flushes);
+		Assert.Empty(flush.Rows);
+		Assert.Equal(1, Assert.Single(flush.Checkpoints).Version);
+	}
+
+	[Fact]
+	public async Task a_burst_is_written_once_after_its_last_event() {
+		var stream = NewStream();
+		using var handlerGate = new ManualResetEventSlim(false);
+		var rm = Track(new BufferedTestReadModel(_configured, handlerGate));
+		rm.StartAsync(stream);
+		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		// Held on the first so the rest are waiting behind it: a burst, whatever the machine's speed.
+		Append(stream, new RowChanged(GatedKey, "parked"), new NothingChanged());
+		Append(stream, Rows(1, 3));
+		Assert.True(rm.Parked.Wait(TestTimeouts.ThrottleWaitFor));
+		AssertEx.IsOrBecomesTrue(() => rm.GetCheckpoint().Single().Version == 4, TestTimeouts.ThrottleWaitFor);
+
+		handlerGate.Set();
+		AssertEx.IsOrBecomesTrue(() => rm.Flushes.Count > 0, TestTimeouts.ThrottleWaitFor);
+
+		var flush = rm.Flushes[0];
+		Assert.Equal(4, flush.Rows.Count);
+		Assert.Equal(4, Assert.Single(flush.Checkpoints).Version);
+		Assert.Single(rm.Flushes);
 	}
 
 	/// <summary>
@@ -102,7 +137,7 @@ public sealed class when_buffering_writes_until_live : IClassFixture<StreamStore
 	public async Task each_flush_carries_the_checkpoint_of_the_event_it_covers_not_of_what_is_delivered() {
 		var stream = NewStream();
 		using var handlerGate = new ManualResetEventSlim(false);
-		var rm = Track(new BufferedTestReadModel(_configured, handlerGate));
+		var rm = Track(new BufferedTestReadModel(_configured, handlerGate, maxEventsPerFlush: 2));
 		rm.StartAsync(stream);
 		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
 
@@ -113,10 +148,16 @@ public sealed class when_buffering_writes_until_live : IClassFixture<StreamStore
 		Assert.Empty(rm.Flushes);
 
 		handlerGate.Set();
-		AssertEx.IsOrBecomesTrue(() => rm.Flushes.Count == 5, TestTimeouts.ThrottleWaitFor);
+		AssertEx.IsOrBecomesTrue(() => rm.Flushes.Sum(f => f.Rows.Count) == 5, TestTimeouts.ThrottleWaitFor);
 
-		Assert.Equal([0, 1, 2, 3, 4], rm.Flushes.Select(f => f.Checkpoints.Single().Version));
-		Assert.All(rm.Flushes, f => Assert.Single(f.Rows));
+		// Where the boundaries fall follows queue timing, but every flush stays at or under the
+		// limit and names the last event it covers — never the delivered head.
+		long covered = 0;
+		foreach (var flush in rm.Flushes) {
+			Assert.InRange(flush.Rows.Count, 1, 2);
+			covered += flush.Rows.Count;
+			Assert.Equal(covered - 1, flush.Checkpoints.Single().Version!.Value);
+		}
 	}
 
 	[Fact]
@@ -150,6 +191,85 @@ public sealed class when_buffering_writes_until_live : IClassFixture<StreamStore
 	}
 
 	[Fact]
+	public async Task a_once_live_callback_runs_after_everything_ahead_of_it_is_written() {
+		var stream = NewStream();
+		using var handlerGate = new ManualResetEventSlim(false);
+		var rm = Track(new BufferedTestReadModel(_configured, handlerGate));
+		rm.StartAsync(stream);
+		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		// Held on the first so the callback is queued behind both events, with the queue never empty between.
+		Append(stream, new RowChanged(GatedKey, "parked"), new NothingChanged());
+		Assert.True(rm.Parked.Wait(TestTimeouts.ThrottleWaitFor));
+		AssertEx.IsOrBecomesTrue(() => rm.GetCheckpoint().Single().Version == 1, TestTimeouts.ThrottleWaitFor);
+		var written = -1;
+		var once = rm.OnceLive(() => written = rm.Flushes.Count);
+
+		handlerGate.Set();
+		await once.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		Assert.Equal(1, written);
+		Assert.Equal(1, Assert.Single(rm.Flushes[0].Checkpoints).Version);
+	}
+
+	[Fact]
+	public async Task a_once_live_callback_faults_when_the_flush_ahead_of_it_throws() {
+		var stream = NewStream();
+		var rm = Track(new BufferedTestReadModel(_configured) { FailEveryFlush = true });
+		rm.StartAsync(stream);
+		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		Append(stream, new RowChanged(1, "row 1"));
+		// The first attempt and the three retries, so the callback's own flush is the only one left.
+		AssertEx.IsOrBecomesTrue(() => rm.FlushAttempts == 4, TestTimeouts.ThrottleWaitFor);
+
+		var ran = false;
+		var once = rm.OnceLive(() => ran = true);
+		await Assert.ThrowsAsync<IOException>(() => once.WaitAsync(TestTimeouts.ThrottleWaitFor));
+		Assert.False(ran);
+		Assert.True(rm.BufferStillPending);
+
+		rm.FailEveryFlush = false;
+		await rm.OnceLive(() => { }).WaitAsync(TestTimeouts.ThrottleWaitFor);
+		Assert.Equal([1], Assert.Single(rm.Flushes).Rows.Keys);
+	}
+
+	[Fact]
+	public async Task once_live_a_write_that_throws_is_retried_without_another_event() {
+		var stream = NewStream();
+		var rm = Track(new BufferedTestReadModel(_configured));
+		rm.StartAsync(stream);
+		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		rm.FailNextFlush = true;
+		Append(stream, new RowChanged(1, "row 1"));
+
+		AssertEx.IsOrBecomesTrue(() => rm.Flushes.Count == 1, TestTimeouts.ThrottleWaitFor);
+		Assert.Equal(2, rm.FlushAttempts);
+		Assert.Equal([1], rm.Flushes[0].Rows.Keys);
+	}
+
+	[Fact]
+	public async Task once_live_a_write_that_keeps_throwing_is_written_with_the_next_event() {
+		var stream = NewStream();
+		var rm = Track(new BufferedTestReadModel(_configured));
+		rm.StartAsync(stream);
+		await rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor);
+
+		rm.FailEveryFlush = true;
+		Append(stream, new RowChanged(1, "row 1"));
+		// The first attempt and the three retries.
+		AssertEx.IsOrBecomesTrue(() => rm.FlushAttempts == 4, TestTimeouts.ThrottleWaitFor);
+
+		rm.FailEveryFlush = false;
+		Append(stream, new RowChanged(2, "row 2"));
+
+		AssertEx.IsOrBecomesTrue(() => rm.Flushes.Count == 1, TestTimeouts.ThrottleWaitFor);
+		Assert.Equal([1, 2], rm.Flushes[0].Rows.Keys.Order());
+		Assert.Equal(1, Assert.Single(rm.Flushes[0].Checkpoints).Version);
+	}
+
+	[Fact]
 	public async Task dispose_cancels_a_transition_that_is_still_retrying() {
 		var stream = NewStream();
 		Append(stream, Rows(0, 3));
@@ -175,7 +295,9 @@ public sealed class when_buffering_writes_until_live : IClassFixture<StreamStore
 			() => rm.IsLive.WaitAsync(TestTimeouts.ThrottleWaitFor));
 		Assert.Equal("store down", thrown.Message);
 		await Assert.ThrowsAsync<IOException>(() => once.WaitAsync(TestTimeouts.ThrottleWaitFor));
-		Assert.Equal(4, rm.FlushAttempts);
+		// The attempt and its three retries spend the transition's budget; the once fence may add
+		// one attempt of its own on the way to its fault. Nothing retries past that.
+		Assert.InRange(rm.FlushAttempts, 4, 5);
 		Assert.Empty(rm.Flushes);
 	}
 
@@ -273,8 +395,11 @@ public sealed class when_buffering_writes_until_live : IClassFixture<StreamStore
 		private readonly WriteBuffer<string, long> _totals;
 		private long _count;
 
-		public BufferedTestReadModel(IConfiguredConnection connection, ManualResetEventSlim? handlerGate = null)
+		public BufferedTestReadModel(IConfiguredConnection connection, ManualResetEventSlim? handlerGate = null,
+			int? maxEventsPerFlush = null)
 			: base(nameof(BufferedTestReadModel), connection) {
+			if (maxEventsPerFlush is { } limit)
+				MaxEventsPerFlush = limit;
 			_handlerGate = handlerGate;
 			_rows = CreateBuffer<int, string>();
 			_totals = CreateBuffer<string, long>();

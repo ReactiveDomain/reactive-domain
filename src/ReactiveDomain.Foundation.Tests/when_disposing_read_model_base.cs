@@ -18,7 +18,7 @@ public sealed class when_disposing_read_model_base {
 	public record ReadModelTestEvent : Event;
 
 	private static IConfiguredConnection NewConnection() {
-		var conn = new MockStreamStoreConnection(nameof(when_disposing_read_model_base));
+		var conn = StreamStoreTestHost.CreateConnection(nameof(when_disposing_read_model_base));
 		conn.Connect();
 		return new ConfiguredConnection(conn, _namer, _serializer);
 	}
@@ -110,7 +110,7 @@ public sealed class when_disposing_read_model_base {
 
 	[Fact]
 	public void no_handler_runs_after_derived_dispose_begins_while_reading_history() {
-		var conn = new MockStreamStoreConnection(nameof(when_disposing_read_model_base));
+		var conn = StreamStoreTestHost.CreateConnection(nameof(when_disposing_read_model_base));
 		conn.Connect();
 		var stream = _namer.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
 		for (var i = 0; i < 500; i++)

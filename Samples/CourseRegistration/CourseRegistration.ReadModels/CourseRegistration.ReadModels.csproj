@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+	<ItemGroup>
+		<ProjectReference Include="../CourseRegistration.Domain/CourseRegistration.Domain.csproj" />
+		<ProjectReference Include="$(RdSrc)ReactiveDomain.ReadModels.Dapper/ReactiveDomain.ReadModels.Dapper.csproj" />
+	</ItemGroup>
+</Project>

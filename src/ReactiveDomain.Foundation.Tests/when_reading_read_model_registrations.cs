@@ -29,7 +29,7 @@ public sealed class when_reading_read_model_registrations {
 	public void a_live_listener_does_not_add_a_registration() {
 		var namer = new PrefixedCamelCaseStreamNameBuilder(nameof(when_reading_read_model_registrations));
 		var serializer = new JsonMessageSerializer();
-		var conn = new MockStreamStoreConnection(nameof(when_reading_read_model_registrations));
+		var conn = StreamStoreTestHost.CreateConnection(nameof(when_reading_read_model_registrations));
 		conn.Connect();
 
 		var stream = namer.GenerateForAggregate(typeof(RegistrationTestAggregate), Guid.NewGuid());

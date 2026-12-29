@@ -68,11 +68,6 @@ public class MockRepositorySpecification : DispatcherSpecification {
 	/// break a later AssertEmpty. Covers events committed before the call (synchronous handler
 	/// saves), not async cascades — those need a read-model catch-up barrier.
 	/// </summary>
-	/// <remarks>
-	/// Against the synchronous mock this is a near-no-op: delivery has already happened when the
-	/// fence is called. Adopt fence-then-assert now; the calls become load-bearing when the
-	/// backing store delivers asynchronously.
-	/// </remarks>
 	public void AwaitEventDelivery() {
 		var fence = new DeliveryFence();
 		WriteMarker(fence);
@@ -84,10 +79,11 @@ public class MockRepositorySpecification : DispatcherSpecification {
 			MarkerStream, ExpectedVersion.Any, credentials: null, EventSerializer.Serialize(marker));
 
 	/// <summary>
-	/// Creates a mock repository with a prefix.
+	/// Creates a repository specification backed by the shared in-process StreamStore host, on a
+	/// fresh partition of its own — concurrent specifications never see each other's streams.
 	/// </summary>
 	/// <param name="schema">Schema prefix for stream name. Default value is "Test".</param>
-	public MockRepositorySpecification(string schema = "Test") : this(schema, new MockStreamStoreConnection(schema)) { }
+	public MockRepositorySpecification(string schema = "Test") : this(schema, StreamStoreTestHost.CreateConnection(schema)) { }
 
 	/// <summary>
 	/// Creates a mock repository connected to a StreamStore. 

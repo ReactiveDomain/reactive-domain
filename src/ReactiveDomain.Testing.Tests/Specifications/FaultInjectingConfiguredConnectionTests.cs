@@ -1,3 +1,4 @@
+using ReactiveDomain.EventStore;
 using ReactiveDomain.Foundation;
 using ReactiveDomain.Testing.EventStore;
 using Xunit;
@@ -5,7 +6,8 @@ using Xunit;
 namespace ReactiveDomain.Testing.Tests.Specifications;
 
 public sealed class FaultInjectingConfiguredConnectionTests : IDisposable {
-	private readonly MockStreamStoreConnection _conn = new(nameof(FaultInjectingConfiguredConnectionTests));
+	private readonly GrpcConnectionWrapper _conn =
+		StreamStoreTestHost.CreateConnection(nameof(FaultInjectingConfiguredConnectionTests));
 	private readonly IConfiguredConnection _inner;
 	private readonly Guid _poisonId = Guid.NewGuid();
 	private readonly FaultInjectingConfiguredConnection _faulting;
@@ -37,6 +39,20 @@ public sealed class FaultInjectingConfiguredConnectionTests : IDisposable {
 	public void correlated_repository_saves_fault_too() {
 		var correlated = _faulting.GetCorrelatedRepository();
 		Assert.Throws<InjectedSaveException>(() => correlated.Save(new TestAggregate(_poisonId)));
+	}
+
+	[Fact]
+	public async Task async_repositories_fault_too() {
+		var repo = _faulting.GetAsyncRepository();
+		var good = new TestAggregate(Guid.NewGuid());
+
+		await repo.SaveAsync(good);
+		await Assert.ThrowsAsync<InjectedSaveException>(() => repo.SaveAsync(new TestAggregate(_poisonId)));
+		await Assert.ThrowsAsync<InjectedSaveException>(
+			() => _faulting.GetAsyncCorrelatedRepository().SaveAsync(new TestAggregate(_poisonId)));
+
+		Assert.NotNull(await repo.TryGetByIdAsync<TestAggregate>(good.Id));
+		Assert.Null(await repo.TryGetByIdAsync<TestAggregate>(_poisonId));
 	}
 
 	[Fact]

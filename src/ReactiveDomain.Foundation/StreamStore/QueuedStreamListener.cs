@@ -100,7 +100,7 @@ public class QueuedStreamListener : StreamListener, IHandle<IMessage> {
 	public override void Start(string streamName, long? checkpoint = null, bool waitUntilLive = false, bool validateStream = false, CancellationToken cancelWaitToken = default) {
 		_isLive.Reset();
 
-		SyncQueue.Start();
+		StartQueue();
 		base.Start(streamName, checkpoint, waitUntilLive, validateStream, cancelWaitToken);
 
 		Interlocked.Exchange(ref _pendingCount, SyncQueue.MessageCount);
@@ -110,6 +110,26 @@ public class QueuedStreamListener : StreamListener, IHandle<IMessage> {
 
 		if (waitUntilLive) {
 			_isLive.Wait(cancelWaitToken);
+		}
+	}
+
+	/// <inheritdoc/>
+	public override Task StartAsync(string streamName, long? checkpoint = null, bool waitUntilLive = false,
+		bool validateStream = false, CancellationToken cancellationToken = default) {
+		StartQueue();
+		return base.StartAsync(streamName, checkpoint, waitUntilLive, validateStream, cancellationToken);
+	}
+
+	private readonly object _queueLock = new();
+	private bool _queueStarted;
+
+	// Once, whichever start gets here and however many throw: the queue refuses a second start, and a start
+	// that throws leaves the listener to be started again.
+	private void StartQueue() {
+		lock (_queueLock) {
+			if (!_queueStarted)
+				SyncQueue.Start();
+			_queueStarted = true;
 		}
 	}
 

@@ -23,7 +23,7 @@ public class StreamReaderTests : IClassFixture<StreamStoreConnectionFixture>, IH
 	public StreamReaderTests(ITestOutputHelper toh, StreamStoreConnectionFixture fixture) {
 		_toh = toh;
 		_streamNameBuilder = new PrefixedCamelCaseStreamNameBuilder("UnitTest");
-		var mockStreamStore = new MockStreamStoreConnection("Test-" + Guid.NewGuid());
+		var mockStreamStore = StreamStoreTestHost.CreateConnection("Test-" + Guid.NewGuid());
 		mockStreamStore.Connect();
 
 		_stores.Add(mockStreamStore);
@@ -59,6 +59,41 @@ public class StreamReaderTests : IClassFixture<StreamStoreConnectionFixture>, IH
 		conn.AppendToStream(streamName, ExpectedVersion.Any, null,
 			events.Select(x => _serializer.Serialize(x)).ToArray());
 	}
+	[Fact]
+	public void a_stream_hard_deleted_part_way_through_a_read_throws() {
+		var stream = _streamNameBuilder.GenerateForAggregate(typeof(TestAggregate), Guid.NewGuid());
+		// More than one page, so the read has to go back to the store after the delete.
+		AppendEventArray(501, _stores[0], stream);
+		var store = HardDeletable.Over(_stores[0]);
+		var read = 0;
+		var reader = new StreamReader("TestReader", store, _streamNameBuilder, _serializer, _ => {
+			read++;
+			((HardDeletable)(object)store).Deleted = true;
+		});
+
+		var thrown = Assert.Throws<StreamDeletedException>(() => reader.Read(stream, () => true));
+
+		Assert.Equal(new StreamName(stream), thrown.Stream);
+		Assert.Equal(500, read);
+	}
+
+	/// <summary>Reads as KurrentDB does once <see cref="Deleted"/> is set; the mock store reads a hard-deleted stream as not found.</summary>
+	public class HardDeletable : System.Reflection.DispatchProxy {
+		private IStreamStoreConnection _inner = null!;
+		public bool Deleted { get; set; }
+
+		public static IStreamStoreConnection Over(IStreamStoreConnection inner) {
+			var proxy = Create<IStreamStoreConnection, HardDeletable>();
+			((HardDeletable)(object)proxy)._inner = inner;
+			return proxy;
+		}
+
+		protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args) =>
+			Deleted && method!.Name is nameof(IStreamStoreConnection.ReadStreamForward) or nameof(IStreamStoreConnection.ReadStreamBackward)
+				? new StreamDeletedSlice((string)args![0]!)
+				: method!.Invoke(_inner, args);
+	}
+
 	[Fact]
 	public void can_read_stream_forward() {
 		foreach (var conn in _stores) {
