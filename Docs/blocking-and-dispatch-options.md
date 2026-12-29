@@ -442,7 +442,9 @@ The pieces the constraints have already fixed, assembled; the forks below are ru
   violates the bounded-DOP posture. The robust answer is today's: a response-bearing send from
   inside a handler executes the nested handler inline on the current flow — detection moves from
   `[ThreadStatic]` to an `AsyncLocal` marker scoped to handler invocation, which now survives
-  `await` and also answers the same-lane affine case. `TrySendAsync` keeps enqueue-and-return.
+  `await`. Affine commands are never inlined: pulled onto its sender's flow, a nested affine send
+  would jump arrival order within its own key, so the same-lane case keeps its documented fail
+  posture — affinity is preserved over liveness. `TrySendAsync` keeps enqueue-and-return.
   Cost to name: an `AsyncLocal` in use is ambient state, so handler-execution awaits pay
   `ExecutionContext` capture (forgoing the runtime-async elision there) — the marker is scoped to
   exactly that window, and nothing else in the design is ambient.
@@ -473,18 +475,21 @@ The worker-slot deadlock, worked:
   worker pool (injection — cheap, since workers are tasks) also fails: it is reactive where inline
   is deterministic (a stall of heuristic length, the hill-climbing posture this design exists to
   escape), a guarantee needs unbounded growth because nesting depth is unbounded (the DOP bound
-  goes soft), it cannot cover affine lanes at all (one worker is what ordering means, so the
-  same-lane case needs inline regardless), and the injector is hand-rolled scheduling machinery of
+  goes soft), it cannot cover affine lanes at all (one worker is what ordering means, so growth
+  there is meaningless), and the injector is hand-rolled scheduling machinery of
   the kind the channel swap just deleted — a mitigation, failing the root-and-branch bar. Inline
   execution is the fix because the parent's await runs the child on its own logical flow: no second
   slot is requested, slot count stays exact (one slot = one active call chain at any nesting
   depth), and the child runs before anything the parent published (today's contract).
-- Affine variants: a same-lane nested response-bearing send is always the N = 1 case (one worker by
-  definition), so the inline rule must cover it. Cross-lane nesting can cycle pairwise (A→B while
-  B→A) — and there inline is *unsound*, not just unchosen: running a B-lane command inline on A's
-  flow puts two B-lane commands in flight at once, breaking the serialization B's lane promises.
-  The sound options for that corner are fail-fast cycle detection or today's documented posture;
-  it is also the corner a consumer opts into twice (affine, and mutually-nested affine).
+- Affine variants: the inline rule never covers an affine child — inline is *unsound* there, not
+  just unchosen. Same-lane, the child pulled onto its sender's flow jumps every command already
+  queued ahead of it on the lane, breaking the arrival order its key promises; cross-lane, inline
+  puts two B-lane commands in flight at once (A→B while B→A), breaking the serialization B's lane
+  promises. Both keep the documented posture: the send fails on its ack timeout, and the queued
+  child drains once its sender frees the lane — failed, not dropped. The corner is narrow twice
+  over: a consumer opts in twice (affine, and nested affine), and only a sender holding the child's
+  own lane starves it — a non-affine sender holds an admission slot, not a lane, so its nested
+  affine send runs on its free lane and completes.
 - Detection: invisible to thread dumps by construction (no blocked threads); the lane gauges fire
   (depth > 0, dequeue-age growing, workers busy) and `dumpasync` shows the chain worker → handler →
   `SendAsync` await → tracker task. The stall instrumentation specified under observability is this
@@ -607,7 +612,8 @@ included in its second. What can still block, exhaustively:
 The structural change: every residual is local, bounded, and instrumented (depth, dequeue-age,
 write-wait), where today's blocking is global and invisible. The design eliminates the exhaustion
 *cascade*; waiting survives only where someone chose it. The same-lane nested blocking send remains
-the recorded exception with its three candidate answers.
+the recorded exception: it fails on its ack timeout, by the ruling that affinity is preserved over
+liveness.
 
 ### Packaging
 
