@@ -57,7 +57,8 @@ public class AssertEx {
 	/// Will yield the thread after each evaluation.  
 	/// </summary>
 	/// <param name="func">The function to evaluate.</param>
-	/// <param name="timeout">A timeout in milliseconds. If not specified, defaults to 1000.</param>
+	/// <param name="timeout">A timeout in milliseconds. If not specified, defaults to
+	/// <see cref="TestTimeouts.WaitFor"/>, the capacity-bucketed message-arrival budget.</param>
 	/// <param name="msg">A message to display if the condition is not satisfied.</param>
 	/// <param name="yieldThread">Ignored, will be removed in a future release.</param>
 	public static void IsOrBecomesFalse(Func<bool> func, int? timeout = null, string? msg = null,
@@ -88,7 +89,9 @@ public class AssertEx {
 	/// Will yield the thread after each evaluation.  
 	/// </summary>
 	/// <param name="func">The function to evaluate.</param>
-	/// <param name="timeout">A timeout in milliseconds. If not specified, defaults to 1000.</param>
+	/// <param name="timeout">A timeout in milliseconds. If not specified, defaults to
+	/// <see cref="TestTimeouts.WaitFor"/>, the capacity-bucketed message-arrival budget — so a small
+	/// or saturated machine is not held to a budget written for a large idle one.</param>
 	/// <param name="msg">A message to display if the condition is not satisfied.</param>
 	/// <param name="yieldThread">Ignored, will be removed in a future release.</param>
 	public static void IsOrBecomesTrue(Func<bool> func, int? timeout = null, string? msg = null,
@@ -100,7 +103,7 @@ public class AssertEx {
 
 		var result = false;
 		var startTime = Environment.TickCount; //returns MS since machine start
-		var endTime = startTime + (timeout ?? 1000);
+		var endTime = startTime + (timeout ?? (int)TestTimeouts.WaitFor.TotalMilliseconds);
 
 
 		var delay = 1;
@@ -143,7 +146,8 @@ public class AssertEx {
 	/// </summary>
 	/// <param name="readModel">The read model.</param>
 	/// <param name="expectedVersion">The read model's expected minimum version.</param>
-	/// <param name="timeout">A timeout in milliseconds. If not specified, defaults to 1000.</param>
+	/// <param name="timeout">A timeout in milliseconds. If not specified, defaults to
+	/// <see cref="TestTimeouts.WaitFor"/>, the capacity-bucketed message-arrival budget.</param>
 	/// <param name="msg">A message to display if the condition is not satisfied.</param>
 	public static void AtLeastModelVersion(ReadModelBase readModel, int expectedVersion, int? timeout = null,
 		string? msg = null) {

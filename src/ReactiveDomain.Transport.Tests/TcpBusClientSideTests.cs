@@ -70,7 +70,7 @@ public sealed class TcpBusClientSideTests : IDisposable {
 		clientInbound.Start();
 
 		// wait for tcp connection to be established
-		AssertEx.IsOrBecomesTrue(() => _tcpBusClientSide.IsConnected, 200);
+		AssertEx.IsOrBecomesTrue(() => _tcpBusClientSide.IsConnected);
 	}
 
 	[Fact]

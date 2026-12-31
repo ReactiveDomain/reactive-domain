@@ -19,7 +19,10 @@ public class when_sending_commands_via_single_queued_dispatcher :
 	private readonly Dispatcher _dispatcher;
 
 	public when_sending_commands_via_single_queued_dispatcher() {
-		_dispatcher = new Dispatcher("test", 1);
+		// Generous timeouts: the tests hold the command open across hand-rolled gates, and a default
+		// timeout expiring mid-choreography publishes a response the sequence asserts do not expect.
+		_dispatcher = new Dispatcher("test", 1,
+			defaultAckTimeout: TimeSpan.FromSeconds(2), defaultResponseTimeout: TimeSpan.FromSeconds(10));
 		// ReSharper disable once RedundantTypeArgumentsOfMethod
 		_dispatcher.Subscribe<TestCommands.Command1>(this);
 		_dispatcher.Subscribe<AckCommand>(this);

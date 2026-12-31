@@ -68,9 +68,30 @@ public sealed class CapturingSubscribableBus : IDispatcher {
 	public void Unsubscribe<T>(IHandle<T> handler) where T : class, IMessage => _bus.Unsubscribe(handler);
 
 	public void Unsubscribe<T>(IHandleCommand<T> handler) where T : class, ICommand {
-		if (!_handlerWrappers.TryGetValue(typeof(T), out var wrapper))
+		if (!_handlerWrappers.TryGetValue(typeof(T), out var wrapper) || wrapper is not DirectCommandHandler<T> wrapped)
 			return;
-		Unsubscribe((DirectCommandHandler<T>)wrapper);
+		Unsubscribe(wrapped);
+		_handlerWrappers.Remove(typeof(T));
+	}
+
+	/// <inheritdoc cref="ICommandSubscriber.Subscribe{T}(IHandleCommandAsync{T})"/>
+	public IDisposable Subscribe<T>(IHandleCommandAsync<T> handler) where T : class, ICommand {
+		if (HasSubscriberFor<T>())
+			throw new ExistingHandlerException("Duplicate registration for command type.");
+		var wrapper = new DirectCommandHandlerAsync<T>(handler);
+		_handlerWrappers.Add(typeof(T), wrapper);
+		Subscribe(wrapper, false);
+		return new Disposer(() => {
+			Unsubscribe(handler);
+			return Unit.Default;
+		});
+	}
+
+	/// <inheritdoc cref="ICommandSubscriber.Unsubscribe{T}(IHandleCommandAsync{T})"/>
+	public void Unsubscribe<T>(IHandleCommandAsync<T> handler) where T : class, ICommand {
+		if (!_handlerWrappers.TryGetValue(typeof(T), out var wrapper) || wrapper is not DirectCommandHandlerAsync<T> wrapped)
+			return;
+		Unsubscribe(wrapped);
 		_handlerWrappers.Remove(typeof(T));
 	}
 
@@ -198,6 +219,16 @@ public sealed class CapturingSubscribableBus : IDispatcher {
 
 		public void Handle(T message) {
 			Response = handler.Handle(message);
+		}
+	}
+
+	/// <summary>Runs the async handler to completion synchronously: this bus is a synchronous test double.</summary>
+	private class DirectCommandHandlerAsync<T>(IHandleCommandAsync<T> handler) : IHandle<T> where T : class, ICommand {
+		public CommandResponse? Response { get; private set; }
+
+		public void Handle(T message) {
+			Response = handler.HandleAsync(message, message.CancellationToken ?? CancellationToken.None)
+				.GetAwaiter().GetResult();
 		}
 	}
 }

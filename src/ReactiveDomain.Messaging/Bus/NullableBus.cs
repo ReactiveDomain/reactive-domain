@@ -66,6 +66,14 @@ public class NullableBus : IDispatcher {
 		_target?.Unsubscribe(handler);
 	}
 
+	public IDisposable Subscribe<T>(IHandleCommandAsync<T> handler) where T : class, ICommand {
+		return _target?.Subscribe(handler) ?? new Disposer(() => Unit.Default);
+	}
+
+	public void Unsubscribe<T>(IHandleCommandAsync<T> handler) where T : class, ICommand {
+		_target?.Unsubscribe(handler);
+	}
+
 	#endregion
 
 	#region Implementation of IPublisher

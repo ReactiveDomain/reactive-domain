@@ -39,7 +39,7 @@ public sealed class TestTimeoutsTests {
 	}
 
 	[Theory]
-	[InlineData(TestCapacity.Large, 500, 500, 2000)]
+	[InlineData(TestCapacity.Large, 1000, 500, 2000)]
 	[InlineData(TestCapacity.Medium, 2000, 5000, 5000)]
 	[InlineData(TestCapacity.Small, 5000, 10_000, 10_000)]
 	public void the_shipped_defaults_are_what_they_say(

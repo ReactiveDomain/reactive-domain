@@ -14,7 +14,11 @@ public sealed class QueuedOrderingFixture : IDisposable {
 	private readonly TestSubscriber _subscriber;
 
 	public QueuedOrderingFixture() {
-		Dispatcher = new Dispatcher("Test");
+		// The command handler lives behind the subscriber's own queue, so its ack waits on that
+		// queue thread being scheduled: the capacity budget, not the production default, is the
+		// bound a loaded test machine can honor.
+		Dispatcher = new Dispatcher("Test",
+			defaultAckTimeout: TestTimeouts.CommandTimeout, defaultResponseTimeout: TestTimeouts.CommandTimeout);
 		_subscriber = new TestSubscriber(Dispatcher, this);
 	}
 

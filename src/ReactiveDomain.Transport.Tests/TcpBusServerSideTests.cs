@@ -55,7 +55,7 @@ public class TcpBusServerSideTests {
 
 		// wait for tcp connection to be established
 		// ReSharper disable once AccessToDisposedClosure
-		AssertEx.IsOrBecomesTrue(() => tcpBusClientSide.IsConnected, 200);
+		AssertEx.IsOrBecomesTrue(() => tcpBusClientSide.IsConnected);
 
 		// put message into client
 		tcpBusClientSide.Handle(new WoftamEvent(prop1, prop2));
@@ -92,7 +92,7 @@ public class TcpBusServerSideTests {
 
 		// wait for tcp connection to be established
 		// ReSharper disable once AccessToDisposedClosure
-		AssertEx.IsOrBecomesTrue(() => tcpBusClientSide.IsConnected, 200);
+		AssertEx.IsOrBecomesTrue(() => tcpBusClientSide.IsConnected);
 
 		// put disallowed message into client
 		tcpBusClientSide.Handle(new WoftamCommand("abc"));

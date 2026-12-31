@@ -33,14 +33,17 @@ public class Dispatcher : IDispatcher {
 	/// timeouts supplied here.
 	/// </summary>
 	/// <param name="name">The name of the underlying bus.</param>
-	/// <param name="queueCount">The number of publish queues; zero publishes on the calling thread. With
-	/// queues, handlers run on the dispatcher's own threads: ambient <see cref="AsyncLocal{T}"/> state set by
-	/// the sender does not cross the queue, so anything a handler needs travels on the message. A command a
-	/// handler sends from one of these threads with <see cref="Send"/>, <see cref="TrySend"/> or
-	/// <see cref="SendAsync"/> runs inline on it rather than queueing behind its sender — so it runs before
-	/// anything the handler has already published — while <see cref="TrySendAsync"/> still enqueues, and a
-	/// queue-affine command always goes to its own queue. A handler hosted on its own queue (a
-	/// <see cref="QueuedSubscriber"/>) is not on one of these threads, and a command it sends to itself
+	/// <param name="queueCount">The number of affine lanes; zero publishes on the calling thread. With
+	/// lanes, an <see cref="IQueueAffineMessage"/> is serialized on the lane its <c>QueueId</c> hashes
+	/// to, in arrival order, while every other message is dispatched as it arrives on the dispatcher's
+	/// own worker threads, <paramref name="maxInFlight"/> of them. Handlers therefore run off the sender's thread:
+	/// ambient <see cref="AsyncLocal{T}"/> state set by the sender does not reach them, so anything a
+	/// handler needs travels on the message. A response-bearing command a handler sends with
+	/// <see cref="Send"/>, <see cref="TrySend"/> or <see cref="SendAsync"/> runs inline on the
+	/// handler's own flow rather than queueing behind its sender — so it runs before anything the
+	/// handler has already published — while <see cref="TrySendAsync"/> still enqueues, and a
+	/// queue-affine command always goes to its lane. A handler hosted on its own queue (a
+	/// <see cref="QueuedSubscriber"/>) is not on one of these flows, and a command it sends to itself
 	/// still waits behind it.</param>
 	/// <param name="watchSlowMsg">Log messages that take longer than <paramref name="slowMsgThreshold"/>.</param>
 	/// <param name="slowMsgThreshold">Diagnostic only: a message that takes longer than this to handle is
@@ -56,6 +59,10 @@ public class Dispatcher : IDispatcher {
 	/// without an explicit one — including sends nested inside a handler, which have no send site to pass
 	/// a timeout from. Resolution is per-send, then this, then
 	/// <see cref="CommandManager.DefaultResponseTimeout"/>.</param>
+	/// <param name="maxInFlight">The most non-affine dispatches executing at once — the number of
+	/// dedicated worker threads; further messages wait their turn, so this bounds in-flight state
+	/// rather than tuning throughput. Defaults to <see cref="Environment.ProcessorCount"/>. Ignored
+	/// when <paramref name="queueCount"/> is zero.</param>
 	public Dispatcher(
 		string name,
 		uint queueCount = 0,
@@ -63,10 +70,12 @@ public class Dispatcher : IDispatcher {
 		TimeSpan? slowMsgThreshold = null,
 		TimeSpan? slowCmdThreshold = null,
 		TimeSpan? defaultAckTimeout = null,
-		TimeSpan? defaultResponseTimeout = null) {
+		TimeSpan? defaultResponseTimeout = null,
+		int? maxInFlight = null) {
 		_bus = new InMemoryBus(name, watchSlowMsg, slowMsgThreshold);
 		_queuedPublisher = new MultiQueuedPublisher(
-			_bus, queueCount, slowMsgThreshold, slowCmdThreshold, defaultAckTimeout, defaultResponseTimeout);
+			_bus, queueCount, slowMsgThreshold, slowCmdThreshold, defaultAckTimeout, defaultResponseTimeout,
+			maxInFlight);
 		_handleWrappers = new Dictionary<Type, object>();
 	}
 
@@ -131,9 +140,27 @@ public class Dispatcher : IDispatcher {
 	}
 
 	public void Unsubscribe<T>(IHandleCommand<T> handler) where T : class, ICommand {
-		if (!_handleWrappers.TryGetValue(typeof(T), out var wrapper))
+		if (!_handleWrappers.TryGetValue(typeof(T), out var wrapper) || wrapper is not CommandHandler<T> wrapped)
 			return;
-		Unsubscribe((CommandHandler<T>)wrapper);
+		Unsubscribe(wrapped);
+		_handleWrappers.Remove(typeof(T));
+	}
+
+	/// <inheritdoc cref="ICommandSubscriber.Subscribe{T}(IHandleCommandAsync{T})"/>
+	public IDisposable Subscribe<T>(IHandleCommandAsync<T> handler) where T : class, ICommand {
+		if (HasSubscriberFor<T>())
+			throw new ExistingHandlerException("Duplicate registration for command type.");
+		var handleWrapper = new CommandHandlerAsync<T>(_bus, handler);
+		_handleWrappers.Add(typeof(T), handleWrapper);
+		Subscribe<T>(handleWrapper, false);
+		return new Disposer(() => { Unsubscribe(handler); return Unit.Default; });
+	}
+
+	/// <inheritdoc cref="ICommandSubscriber.Unsubscribe{T}(IHandleCommandAsync{T})"/>
+	public void Unsubscribe<T>(IHandleCommandAsync<T> handler) where T : class, ICommand {
+		if (!_handleWrappers.TryGetValue(typeof(T), out var wrapper) || wrapper is not CommandHandlerAsync<T> wrapped)
+			return;
+		Unsubscribe<T>(wrapped);
 		_handleWrappers.Remove(typeof(T));
 	}
 

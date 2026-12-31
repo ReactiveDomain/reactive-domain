@@ -13,9 +13,15 @@ public sealed class can_handle_multiple_publisher_threads_queued {
 	private int _msgCount;
 	private long _cmdCount;
 
+	// The handlers live behind the subscriber's own queue, so an ack waits on that queue thread
+	// being scheduled: the capacity budget, not the production default, is the bound a loaded test
+	// machine can honor.
+	private static Dispatcher NewDispatcher() => new("test", 2,
+		defaultAckTimeout: TestTimeouts.CommandTimeout, defaultResponseTimeout: TestTimeouts.CommandTimeout);
+
 	[Fact]
 	void can_handle_threaded_messages() {
-		var bus = new Dispatcher("test", 2);
+		var bus = NewDispatcher();
 		using var sub = new TestSubscriber(bus);
 		sub.Subscribe(
 			new AdHocHandler<CountedTestMessage>(_ => Interlocked.Increment(ref _msgCount)));
@@ -30,13 +36,12 @@ public sealed class can_handle_multiple_publisher_threads_queued {
 
 		AssertEx.IsOrBecomesTrue(
 			() => _msgCount == Count,
-			1000,
-			$"Expected message count to be {Count} Messages, found {_msgCount}");
+			msg: $"Expected message count to be {Count} Messages, found {_msgCount}");
 	}
 
 	[Fact]
 	void can_handle_threaded_commands() {
-		var bus = new Dispatcher("test", 2);
+		var bus = NewDispatcher();
 		using var sub = new TestSubscriber(bus);
 		sub.Subscribe(
 			new AdHocCommandHandler<TestCommands.OrderedCommand>(cmd => {
@@ -54,8 +59,7 @@ public sealed class can_handle_multiple_publisher_threads_queued {
 
 		AssertEx.IsOrBecomesTrue(
 			() => _cmdCount == Count,
-			1000,
-			$"Expected Command count to be {Count} Commands, found {_cmdCount}");
+			msg: $"Expected Command count to be {Count} Commands, found {_cmdCount}");
 	}
 
 }

@@ -115,7 +115,16 @@ public class CommandManager :
 		_pendingCommands = new ConcurrentDictionary<Guid, CommandTracker>();
 		Subscribe<CommandResponse>(this);
 		Subscribe<AckCommand>(this);
+		Subscribe<AckTimeout>(this);
+		Subscribe<CompletionTimeout>(this);
 	}
+
+	/// <summary>
+	/// Routes a fired timeout onto this manager's queue, behind every ack and response already
+	/// published: a timeout reaches a tracker only after everything published inside its window, so
+	/// queue lag can never turn a command that was acked or answered in time into a failure.
+	/// </summary>
+	internal void EnqueueTimeout(IMessage timeout) => Enqueue(timeout);
 
 	/// <summary>Throws if <paramref name="value"/> was supplied and is not greater than zero.</summary>
 	/// <remarks>A non-positive value would silently expire every command it was given.</remarks>
@@ -125,10 +134,67 @@ public class CommandManager :
 		}
 	}
 
+	// The pooled source is the default; the switch is the revert path while it stabilizes.
+	private static readonly bool UseTcsCompletionSource =
+		AppContext.TryGetSwitch("ReactiveDomain.Messaging.UseTaskCompletionSourceForCommands", out var useTcs) && useTcs;
+
 	public TaskCompletionSource<CommandResponse> RegisterCommandAsync(
 		ICommand command,
 		TimeSpan? ackTimeout = null,
 		TimeSpan? responseTimeout = null) {
+		// Completed on this subscriber's queue thread, which pumps every in-flight command's ack and
+		// response; a continuation run inline here would stall all of them.
+		var tcs = new TaskCompletionSource<CommandResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+		// The caller publishes the command itself, so nothing signals BeginDispatch: the ack window
+		// opens at registration, as it always has on this path.
+		Register(command, new TcsCommandCompletionSource(tcs), ackTimeout, responseTimeout, deferAck: false);
+		return tcs;
+	}
+
+	/// <summary>
+	/// Registers the command and returns the one awaitable that completes with its response: pooled
+	/// by default, TCS-backed when the revert switch is set or when nothing will consume it (a pooled
+	/// source only recycles through its consumer, so a fire-and-forget registration must not rent
+	/// one). The pooled awaitable is minted here, inside the rent, so no second consumer handle for
+	/// the lifetime can exist. With <paramref name="deferAck"/> the ack window opens at
+	/// <see cref="BeginDispatch"/> instead of here.
+	/// </summary>
+	internal ValueTask<CommandResponse> RegisterCommandCore(
+		ICommand command,
+		TimeSpan? ackTimeout,
+		TimeSpan? responseTimeout,
+		bool expectsConsumer,
+		bool deferAck) {
+		ICommandCompletionSource source;
+		ValueTask<CommandResponse> response;
+		if (expectsConsumer && !UseTcsCompletionSource) {
+			source = PooledCommandCompletionSource.Rent(out response);
+		} else {
+			var tcs = new TcsCommandCompletionSource();
+			source = tcs;
+			response = new ValueTask<CommandResponse>(tcs.Task);
+		}
+		Register(command, source, ackTimeout, responseTimeout, deferAck);
+		return response;
+	}
+
+	/// <summary>
+	/// Opens the registered command's ack window: from here its handler has the ack timeout to pick it
+	/// up. Called by the dispatcher once its hand-off to the bus has returned; an ack published during
+	/// the hand-off is already queued ahead of the timeout, so it always wins. Unknown commands are
+	/// ignored.
+	/// </summary>
+	internal void BeginDispatch(ICommand command) {
+		if (_pendingCommands.TryGetValue(command.MsgId, out var tracker))
+			tracker.ArmAckTimeout();
+	}
+
+	private void Register(
+		ICommand command,
+		ICommandCompletionSource source,
+		TimeSpan? ackTimeout,
+		TimeSpan? responseTimeout,
+		bool deferAck) {
 		if (_disposed) {
 			throw new ObjectDisposedException(nameof(CommandManager));
 		}
@@ -138,12 +204,9 @@ public class CommandManager :
 		if (_pendingCommands.ContainsKey(command.MsgId))
 			throw new CommandException($"Command tracker already registered for this Command {command.GetType().Name} Id {command.MsgId}.", command);
 
-		// Completed on this subscriber's queue thread, which pumps every in-flight command's ack and
-		// response; a continuation run inline here would stall all of them.
-		var tcs = new TaskCompletionSource<CommandResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
 		var tracker = new CommandTracker(
 			command,
-			tcs,
+			source,
 			() => {
 				if (_pendingCommands.TryRemove(command.MsgId, out var tr))
 					tr.Dispose();
@@ -156,31 +219,35 @@ public class CommandManager :
 			ackTimeout ?? AckTimeout,
 			responseTimeout ?? ResponseTimeout,
 			_timeoutBus,
-			SlowCommandThreshold);
+			SlowCommandThreshold,
+			deferAck);
 		if (_pendingCommands.TryAdd(command.MsgId, tracker)) {
-			return tcs;
+			return;
 		}
 		//Add failed, cleanup & throw
 		tracker.Dispose();
-		tcs.SetResult(new Canceled(command));
-		tcs.SetCanceled();
 		throw new CommandException($"Failed to register command tracker for this Command {command.GetType().Name} Id {command.MsgId}.", command);
-
 	}
 
+	/// <summary>Completes the command's tracker; runs on this subscriber's queue thread.</summary>
 	public void Handle(CommandResponse message) {
 		_pendingCommands.TryGetValue(message.CommandId, out var tracker);
 		tracker?.Handle(message);
 	}
 
+	/// <summary>Moves the command's tracker past its ack window; runs on this subscriber's queue thread.</summary>
 	public void Handle(AckCommand message) {
 		_pendingCommands.TryGetValue(message.CommandId, out var tracker);
 		tracker?.Handle(message);
 	}
+
+	/// <summary>Fails the command as unhandled when no ack preceded it on the queue; runs on this subscriber's queue thread.</summary>
 	public void Handle(AckTimeout message) {
 		_pendingCommands.TryGetValue(message.CommandId, out var tracker);
 		tracker?.Handle(message);
 	}
+
+	/// <summary>Fails the command as timed out when no response preceded it on the queue; runs on this subscriber's queue thread.</summary>
 	public void Handle(CompletionTimeout message) {
 		_pendingCommands.TryGetValue(message.CommandId, out var tracker);
 		tracker?.Handle(message);

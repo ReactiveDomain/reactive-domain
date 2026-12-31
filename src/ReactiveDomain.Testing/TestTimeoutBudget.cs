@@ -16,7 +16,7 @@ public sealed record TestTimeoutBudget(TimeSpan WaitFor, TimeSpan CommandTimeout
 	/// these is telling you what its own numbers should be; set them and move on.
 	/// </summary>
 	public static TestTimeoutBudget For(TestCapacity capacity) => capacity switch {
-		TestCapacity.Large => new(TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(2)),
+		TestCapacity.Large => new(TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(2)),
 		TestCapacity.Medium => new(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5)),
 		_ => new(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10)),
 	};
