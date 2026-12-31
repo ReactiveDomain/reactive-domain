@@ -12,8 +12,8 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 	private readonly InMemoryBus _timeoutBus;
 
 	private readonly Channel<IMessage>[]? _affineLanes;
-	private readonly Task[] _laneLoops = [];
-	private readonly SemaphoreSlim? _admission;
+	private readonly Channel<IMessage>? _admission;
+	private readonly Thread[] _pumps = [];
 	private long _inFlight;
 	private long _abandoned;
 	private volatile bool _stopping;
@@ -34,8 +34,9 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 	/// <param name="bus">The bus messages are published on.</param>
 	/// <param name="queueCount">The number of affine lanes; zero publishes everything on the calling
 	/// thread. With lanes, an <see cref="IQueueAffineMessage"/> is serialized on the lane its
-	/// <c>QueueId</c> hashes to, in arrival order, while every other message is dispatched to the
-	/// thread pool as it arrives, bounded by <paramref name="maxInFlight"/>. Handlers therefore run
+	/// <c>QueueId</c> hashes to, in arrival order, while every other message is dispatched as it
+	/// arrives on the publisher's own worker threads, <paramref name="maxInFlight"/> of them — never
+	/// the thread pool, so dispatch keeps moving when callers have the pool saturated. Handlers run
 	/// off the sender's thread: ambient <see cref="AsyncLocal{T}"/> state set by the sender does not
 	/// reach them, so anything a handler needs travels on the message. A response-bearing command a
 	/// handler sends with <see cref="Send"/>, <see cref="TrySend"/> or <see cref="SendAsync"/> runs
@@ -48,15 +49,18 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 	/// as slow. It is not a timeout and has no bearing on when a command fails.</param>
 	/// <param name="defaultAckTimeout">The ack timeout for commands sent without an explicit one.
 	/// Resolution is per-send, then this, then <see cref="CommandManager.DefaultAckTimeout"/>. For a
-	/// non-affine command the window opens when it is handed to the bus, so time awaiting admission
-	/// counts only against the response timeout; for a queue-affine command it opens at the send, so
-	/// the ack timeout surfaces congestion on the key whose ordering the sender opted into.</param>
+	/// non-affine command the window opens once the hand-off to the bus returns — a directly subscribed
+	/// handler has acked by then, so the timeout bounds only a handler behind another queue, and time
+	/// awaiting a worker counts only against the response timeout. For a queue-affine command it opens
+	/// at the send, so the ack timeout surfaces congestion on the key whose ordering the sender opted
+	/// into.</param>
 	/// <param name="defaultResponseTimeout">The response timeout for commands sent without an explicit
 	/// one — including sends nested inside a command handler, which have no send site to pass one from.
 	/// Resolution is per-send, then this, then <see cref="CommandManager.DefaultResponseTimeout"/>.</param>
-	/// <param name="maxInFlight">The most non-affine dispatches executing at once; further messages
-	/// wait their turn, so this bounds in-flight state rather than tuning throughput. Defaults to
-	/// <see cref="Environment.ProcessorCount"/>. Ignored when <paramref name="queueCount"/> is zero.</param>
+	/// <param name="maxInFlight">The most non-affine dispatches executing at once — the number of
+	/// dedicated worker threads; further messages wait their turn, so this bounds in-flight state
+	/// rather than tuning throughput. Defaults to <see cref="Environment.ProcessorCount"/>. Ignored
+	/// when <paramref name="queueCount"/> is zero.</param>
 	public MultiQueuedPublisher(
 		IBus bus,
 		uint queueCount,
@@ -80,17 +84,36 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 		_laterService.Start();
 
 		_manager = new CommandManager(bus, _timeoutBus, defaultAckTimeout, defaultResponseTimeout, slowCmdThreshold);
-		_timeoutBus.Subscribe<AckTimeout>(_manager);
-		_timeoutBus.Subscribe<CompletionTimeout>(_manager);
+		// Through the manager's queue, never straight to the trackers: acks, responses and timeouts
+		// are one ordered stream, so a timeout fired on the timer thread cannot overtake an ack or
+		// response that was published inside its window and is still waiting its turn on the queue.
+		_timeoutBus.Subscribe(new AdHocHandler<AckTimeout>(_manager.EnqueueTimeout));
+		_timeoutBus.Subscribe(new AdHocHandler<CompletionTimeout>(_manager.EnqueueTimeout));
 		if (queueCount > 0) {
-			_admission = new SemaphoreSlim(maxInFlight ?? Environment.ProcessorCount);
+			// Dedicated threads and synchronous continuations, never the thread pool: dispatch keeps
+			// moving when blocking senders and busy handlers have the pool starved, so the pool's state
+			// can delay handlers but can never stop messages from reaching them.
+			_admission = Channel.CreateUnbounded<IMessage>(new UnboundedChannelOptions { AllowSynchronousContinuations = true });
 			_affineLanes = new Channel<IMessage>[queueCount];
-			_laneLoops = new Task[queueCount];
+			var workers = maxInFlight ?? Environment.ProcessorCount;
+			_pumps = new Thread[queueCount + workers];
 			for (var i = 0; i < queueCount; i++) {
-				_affineLanes[i] = Channel.CreateUnbounded<IMessage>(new UnboundedChannelOptions { SingleReader = true });
+				_affineLanes[i] = Channel.CreateUnbounded<IMessage>(
+					new UnboundedChannelOptions { SingleReader = true, AllowSynchronousContinuations = true });
 				var lane = i;
-				_laneLoops[i] = Task.Run(() => PumpLaneAsync(_affineLanes[lane].Reader, lane));
+				_pumps[i] = new Thread(() => PumpLane(_affineLanes[lane].Reader, lane)) {
+					IsBackground = true,
+					Name = $"{bus.Name} lane {lane}"
+				};
 			}
+			for (var i = 0; i < workers; i++) {
+				_pumps[queueCount + i] = new Thread(() => PumpLane(_admission.Reader, lane: null)) {
+					IsBackground = true,
+					Name = $"{bus.Name} worker {i}"
+				};
+			}
+			foreach (var pump in _pumps)
+				pump.Start();
 		}
 	}
 
@@ -117,27 +140,26 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 			PublishToBus(message);
 			return;
 		}
-		if (message is IQueueAffineMessage affine) {
-			var lane = (int)((uint)affine.QueueId % _affineLanes.Length);
-			Interlocked.Increment(ref _inFlight);
-			if (!_affineLanes[lane].Writer.TryWrite(message))
-				Abandon(message);
-			return;
-		}
+		var writer = message is IQueueAffineMessage affine
+			? _affineLanes[(int)((uint)affine.QueueId % _affineLanes.Length)].Writer
+			: _admission!.Writer;
 		Interlocked.Increment(ref _inFlight);
-		// Task.Run, not a direct call: started here, the async method runs synchronously through a
-		// free admission slot and into the handler, and Publish must return before handlers run.
-		_ = Task.Run(() => DispatchNonAffineAsync(message));
+		if (!writer.TryWrite(message))
+			Abandon(message);
 	}
 
-	/// <summary>One lane: arrival order, one message at a time, an async handler awaited before the next.</summary>
-	private async Task PumpLaneAsync(ChannelReader<IMessage> reader, int lane) {
-		while (await reader.WaitToReadAsync().ConfigureAwait(false)) {
+	/// <summary>
+	/// One pump: arrival order, one message at a time, an async handler awaited before the next.
+	/// A lane has one pump, which is what serializes its keys; the admission channel is shared by
+	/// maxInFlight pumps, which is what bounds non-affine dispatch.
+	/// </summary>
+	private void PumpLane(ChannelReader<IMessage> reader, int? lane) {
+		while (WaitToRead(reader)) {
 			while (!_stopping && reader.TryRead(out var message)) {
 				try {
-					await DispatchToBusAsync(message, lane).ConfigureAwait(false);
+					DispatchToBusAsync(message, lane).GetAwaiter().GetResult();
 				} catch (Exception ex) {
-					_log.ErrorException(ex, "Error while dispatching {0} on lane {1}.", message.GetType().Name, lane);
+					_log.ErrorException(ex, "Error while dispatching {0}.", message.GetType().Name);
 				} finally {
 					Interlocked.Decrement(ref _inFlight);
 				}
@@ -151,23 +173,10 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 			Abandon(abandoned);
 	}
 
-	private async Task DispatchNonAffineAsync(IMessage message) {
-		try {
-			await _admission!.WaitAsync().ConfigureAwait(false);
-			try {
-				if (_stopping) {
-					Abandon(message);
-					return;
-				}
-				await DispatchToBusAsync(message, laneIndex: null).ConfigureAwait(false);
-			} finally {
-				_admission.Release();
-			}
-		} catch (Exception ex) {
-			_log.ErrorException(ex, "Error while dispatching {0}.", message.GetType().Name);
-		} finally {
-			Interlocked.Decrement(ref _inFlight);
-		}
+	/// <summary>Parks the pump until a message arrives or the channel completes; false is completed and empty.</summary>
+	private static bool WaitToRead(ChannelReader<IMessage> reader) {
+		var wait = reader.WaitToReadAsync();
+		return wait.IsCompleted ? wait.Result : wait.AsTask().GetAwaiter().GetResult();
 	}
 
 	/// <summary>
@@ -186,14 +195,15 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 	}
 
 	/// <summary>
-	/// Hands the message to the bus, opening a tracked command's ack window first when registration
-	/// deferred it: from here its handler has the ack timeout to pick it up, so time awaiting admission
-	/// cannot fail a non-affine command as unhandled. A no-op for a window already open.
+	/// Hands the message to the bus, then opens a tracked command's ack window when registration
+	/// deferred it. A directly subscribed handler acks inside the synchronous hand-off, ahead of any
+	/// timeout on the manager's ordered queue, so the window can only expire a command whose handler
+	/// the hand-off could not reach synchronously — the wait the ack timeout exists to bound.
 	/// </summary>
 	private void PublishToBus(IMessage message) {
+		_bus.Publish(message);
 		if (message is ICommand command)
 			_manager.BeginDispatch(command);
-		_bus.Publish(message);
 	}
 
 	/// <summary>Counts a message shutdown dropped, and fails it through the manager when it is a command.</summary>
@@ -323,11 +333,12 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 			// A null here is the send site declining to choose; the manager resolves it against the
 			// bus default and then against RD's documented constant. No diagnostic threshold is
 			// consulted along the way.
-			// A non-affine command's ack window opens when it is handed to the bus: admission wait is
-			// global scheduling, not its queue, so it cannot fail the command as unhandled. An affine
-			// command's window opens here — its lane is the arrival-order queue the sender opted into,
-			// so lane wait is congestion the ack timeout is meant to surface, and a nested same-lane
-			// send keeps failing on its ack timeout instead of waiting out the response timeout.
+			// A non-affine command's ack window opens once the hand-off to the bus returns: the wait
+			// for a worker is global scheduling, not its queue, so it cannot fail the command as
+			// unhandled. An affine command's window opens here — its lane is the arrival-order queue
+			// the sender opted into, so lane wait is congestion the ack timeout is meant to surface,
+			// and a nested same-lane send keeps failing on its ack timeout instead of waiting out the
+			// response timeout.
 			pending = _manager.RegisterCommandCore(command, ackTimeout, responseTimeout, expectsConsumer,
 				deferAck: command is not IQueueAffineMessage);
 		} catch (CommandException) {
@@ -381,10 +392,11 @@ public class MultiQueuedPublisher : ICommandPublisher, IPublisher, IDisposable {
 		_stopping = true;
 		foreach (var lane in _affineLanes)
 			lane.Writer.TryComplete();
+		_admission!.Writer.TryComplete();
 		if (ReferenceEquals(DispatchScope.Current?.Publisher, this))
 			return;
 		var started = Stopwatch.GetTimestamp();
-		while (Interlocked.Read(ref _inFlight) > 0 || _laneLoops.Any(static loop => !loop.IsCompleted)) {
+		while (Interlocked.Read(ref _inFlight) > 0 || _pumps.Any(static pump => pump.IsAlive)) {
 			if (Stopwatch.GetElapsedTime(started) > DefaultStopWaitTimeout)
 				throw new TimeoutException($"Unable to stop dispatch for '{nameof(MultiQueuedPublisher)}'.");
 			Thread.Sleep(10);

@@ -61,6 +61,12 @@ public abstract class QueuedSubscriber : IMessageRegistry, IDisposable {
 		_messageQueue.Start();
 	}
 
+	/// <summary>
+	/// Enqueues a message onto this subscriber's own queue, joining the ordered stream its bus
+	/// subscriptions feed — it is handled in turn, on the queue thread, by the handlers subscribed here.
+	/// </summary>
+	protected void Enqueue(IMessage message) => _messageQueue.Handle(message);
+
 	/// <summary>Every message handled by the subscriber passes through here.</summary>
 	/// <remarks>
 	/// Dispatch order is the queue's — the lock only excludes readers and, through the single queue

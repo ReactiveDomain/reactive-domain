@@ -88,6 +88,8 @@ public sealed class when_sending_nested_commands : IDisposable {
 
 		dispatcher.TrySend(new TestCommands.Command1(), out var response);
 
+		if (response is Fail fail)
+			Assert.Fail($"the parent failed: {fail.Exception}");
 		Assert.IsType<Success>(response);
 	}
 

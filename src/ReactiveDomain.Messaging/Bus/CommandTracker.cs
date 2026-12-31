@@ -56,8 +56,8 @@ public class CommandTracker : IDisposable {
 	/// it again: a recycled source must never see a stale write meant for an earlier command.
 	/// </summary>
 	/// <remarks>
-	/// With <paramref name="deferAck"/> the ack window opens at <see cref="ArmAckTimeout"/> — when the
-	/// dispatcher hands the command to the bus — so time queued in the dispatcher cannot fail a command
+	/// With <paramref name="deferAck"/> the ack window opens at <see cref="ArmAckTimeout"/> — once the
+	/// dispatcher's hand-off to the bus returns — so time queued in the dispatcher cannot fail a command
 	/// as unhandled. The completion timeout always runs from here, so a command that never reaches the
 	/// bus still fails instead of waiting forever.
 	/// </remarks>

@@ -115,7 +115,16 @@ public class CommandManager :
 		_pendingCommands = new ConcurrentDictionary<Guid, CommandTracker>();
 		Subscribe<CommandResponse>(this);
 		Subscribe<AckCommand>(this);
+		Subscribe<AckTimeout>(this);
+		Subscribe<CompletionTimeout>(this);
 	}
+
+	/// <summary>
+	/// Routes a fired timeout onto this manager's queue, behind every ack and response already
+	/// published: a timeout reaches a tracker only after everything published inside its window, so
+	/// queue lag can never turn a command that was acked or answered in time into a failure.
+	/// </summary>
+	internal void EnqueueTimeout(IMessage timeout) => Enqueue(timeout);
 
 	/// <summary>Throws if <paramref name="value"/> was supplied and is not greater than zero.</summary>
 	/// <remarks>A non-positive value would silently expire every command it was given.</remarks>
@@ -171,7 +180,9 @@ public class CommandManager :
 
 	/// <summary>
 	/// Opens the registered command's ack window: from here its handler has the ack timeout to pick it
-	/// up. Called by the dispatcher as it hands the command to the bus; unknown commands are ignored.
+	/// up. Called by the dispatcher once its hand-off to the bus has returned; an ack published during
+	/// the hand-off is already queued ahead of the timeout, so it always wins. Unknown commands are
+	/// ignored.
 	/// </summary>
 	internal void BeginDispatch(ICommand command) {
 		if (_pendingCommands.TryGetValue(command.MsgId, out var tracker))
@@ -218,19 +229,25 @@ public class CommandManager :
 		throw new CommandException($"Failed to register command tracker for this Command {command.GetType().Name} Id {command.MsgId}.", command);
 	}
 
+	/// <summary>Completes the command's tracker; runs on this subscriber's queue thread.</summary>
 	public void Handle(CommandResponse message) {
 		_pendingCommands.TryGetValue(message.CommandId, out var tracker);
 		tracker?.Handle(message);
 	}
 
+	/// <summary>Moves the command's tracker past its ack window; runs on this subscriber's queue thread.</summary>
 	public void Handle(AckCommand message) {
 		_pendingCommands.TryGetValue(message.CommandId, out var tracker);
 		tracker?.Handle(message);
 	}
+
+	/// <summary>Fails the command as unhandled when no ack preceded it on the queue; runs on this subscriber's queue thread.</summary>
 	public void Handle(AckTimeout message) {
 		_pendingCommands.TryGetValue(message.CommandId, out var tracker);
 		tracker?.Handle(message);
 	}
+
+	/// <summary>Fails the command as timed out when no response preceded it on the queue; runs on this subscriber's queue thread.</summary>
 	public void Handle(CompletionTimeout message) {
 		_pendingCommands.TryGetValue(message.CommandId, out var tracker);
 		tracker?.Handle(message);

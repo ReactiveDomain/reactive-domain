@@ -35,8 +35,8 @@ public class Dispatcher : IDispatcher {
 	/// <param name="name">The name of the underlying bus.</param>
 	/// <param name="queueCount">The number of affine lanes; zero publishes on the calling thread. With
 	/// lanes, an <see cref="IQueueAffineMessage"/> is serialized on the lane its <c>QueueId</c> hashes
-	/// to, in arrival order, while every other message is dispatched to the thread pool as it arrives,
-	/// bounded by <paramref name="maxInFlight"/>. Handlers therefore run off the sender's thread:
+	/// to, in arrival order, while every other message is dispatched as it arrives on the dispatcher's
+	/// own worker threads, <paramref name="maxInFlight"/> of them. Handlers therefore run off the sender's thread:
 	/// ambient <see cref="AsyncLocal{T}"/> state set by the sender does not reach them, so anything a
 	/// handler needs travels on the message. A response-bearing command a handler sends with
 	/// <see cref="Send"/>, <see cref="TrySend"/> or <see cref="SendAsync"/> runs inline on the
@@ -59,9 +59,10 @@ public class Dispatcher : IDispatcher {
 	/// without an explicit one — including sends nested inside a handler, which have no send site to pass
 	/// a timeout from. Resolution is per-send, then this, then
 	/// <see cref="CommandManager.DefaultResponseTimeout"/>.</param>
-	/// <param name="maxInFlight">The most non-affine dispatches executing at once; further messages
-	/// wait their turn, so this bounds in-flight state rather than tuning throughput. Defaults to
-	/// <see cref="Environment.ProcessorCount"/>. Ignored when <paramref name="queueCount"/> is zero.</param>
+	/// <param name="maxInFlight">The most non-affine dispatches executing at once — the number of
+	/// dedicated worker threads; further messages wait their turn, so this bounds in-flight state
+	/// rather than tuning throughput. Defaults to <see cref="Environment.ProcessorCount"/>. Ignored
+	/// when <paramref name="queueCount"/> is zero.</param>
 	public Dispatcher(
 		string name,
 		uint queueCount = 0,

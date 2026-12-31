@@ -420,21 +420,33 @@ The pieces the constraints have already fixed, assembled; the forks below are ru
   surface), and guarantees exactly one response (constraint 4). The token means pre-commit
   cancellation only. A sync `IHandleCommand<T>` runs on a worker and holds it — supported,
   documented as the migration state (residual 3).
-- **Lane topology (as ruled).** Non-affine work is **semaphore-bounded per-message pool dispatch**
-  — maximal stealing, chosen over fixed worker tasks; idle detection and queue stats are rebuilt
-  from counters, which the `Meter`/`ActivitySource` plan already specifies. The semaphore's default
-  size is the one remaining default to confirm (`ProcessorCount` is the natural candidate). Affine
-  lanes stay modulo-N fixed channels with one worker each, `queueCount` as the knob. Channel
-  capacities default unbounded (today's behavior); bounding is the consumer's opt-in, `Wait` only
-  (constraint 10) — and the bounded write is the admission-control point from the pipeline section.
-  The per-message model is deadlock-safe only together with the inline nested-send rule below;
-  without inline it has the same slot cycle as fixed workers (see the worked deadlock).
+- **Lane topology (as ruled; substrate revised in r1).** Non-affine work is **per-message dispatch
+  on a fixed set of dedicated worker threads** reading one shared admission channel — `maxInFlight`
+  workers, `ProcessorCount` by default. The ruling first chose semaphore-bounded *pool* dispatch for
+  maximal stealing; the 2-core CI runners overturned the substrate: every pool hop makes dispatch
+  *progress* contingent on pool availability, and RD's own blocking senders are what exhausts the
+  pool, so the dispatcher stopped moving exactly when it was needed most (zero messages dispatched
+  in five seconds; publishers that could not drain on dispose). Worker-equals-slot keeps the ruled
+  bounded-DOP semantics exactly — a handler holds its slot for its duration under either substrate —
+  and dedicated threads make pool starvation *unable* to stop dispatch rather than unlikely to.
+  Idle detection and queue stats are rebuilt from counters, which the `Meter`/`ActivitySource` plan
+  already specifies. The worker count's default is the one remaining default to confirm
+  (`ProcessorCount` is the natural candidate). Affine lanes stay modulo-N fixed channels with one
+  pump thread each, `queueCount` as the knob. Channel capacities default unbounded (today's
+  behavior); bounding is the consumer's opt-in, `Wait` only (constraint 10) — and the bounded write
+  is the admission-control point from the pipeline section. The worker model is deadlock-safe only
+  together with the inline nested-send rule below (see the worked deadlock).
 - **Lifecycle.** Register tracker → write to lane (admission) → dispatch → ack → handler →
   response → tracker completes → `SendAsync` awaiter resumes. Timeout machinery (`LaterService`,
-  the timeout bus) unchanged and private. The ack window splits by route: a non-affine command's
-  opens when the dispatcher hands it to the bus — admission wait is global scheduling, not the
-  command's queue, so a small or saturated machine cannot fail queued commands as unhandled (the
-  2-core CI runners proved the alternative) — while a queue-affine command's opens at the send,
+  the timeout bus) stays private, with one r1 correction: a fired timeout is routed onto the
+  manager's queue instead of straight to the tracker, so acks, responses and timeouts are one
+  ordered stream and a timeout can never overtake an ack or response published inside its window —
+  on the timer's thread it could, and on a saturated 2-core runner it did. The ack window splits by route: a non-affine command's
+  opens once the dispatcher's hand-off to the bus returns — admission wait is global scheduling, not
+  the command's queue, and a directly subscribed handler acks inside the synchronous hand-off, ahead
+  of any timeout on the ordered queue, so only a handler behind another queue can leave the window
+  open (the 2-core CI runners proved both alternatives) — while a queue-affine command's opens at the
+  send,
   because its lane *is* the arrival-order queue the sender opted into and lane congestion is what
   the ack timeout is for. The response timeout runs from registration either way, so a command that
   never reaches the bus still fails instead of waiting forever. The tracker's
@@ -503,9 +515,11 @@ The worker-slot deadlock, worked:
 
 All four forks are ruled (decision 7): in-place packaging in 0.21.0; inline-on-`AsyncLocal`
 confirmed with the scoped `ExecutionContext` cost accepted (`TrySendAsync` keeps
-enqueue-and-return); semaphore-bounded per-message dispatch for non-affine work with affine
-modulo-N lanes on the `queueCount` knob; tracker IVTS in r1. The one default still to confirm is
-the semaphore's size (`ProcessorCount` proposed).
+enqueue-and-return); per-message dispatch for non-affine work with affine modulo-N lanes on the
+`queueCount` knob — its substrate revised in r1 from the semaphore-bounded pool to dedicated worker
+threads on the CI starvation evidence (lane-topology bullet above), same bounded-DOP semantics;
+tracker IVTS in r1. The one default still to confirm is the worker count (`ProcessorCount`
+proposed).
 
 Measured basis (drain-only harness over a pre-filled shared channel, net10/net11 with
 runtime-async on 11, 24 cores; stopwatch-based — directions reliable, magnitudes approximate):
@@ -529,10 +543,10 @@ Today's contract, which the channel dispatcher preserves: `Stop` finishes the me
 never handled, and their commands expire through tracker timeouts or manager disposal). The new
 machine, per publisher:
 
-1. **Running** — writes admitted (affine lanes by `TryWrite` to their channel; non-affine through
-   the admission semaphore); affine loops pumping; per-message dispatches in flight.
-2. **Stopping** (entered once; `Stop`/`Dispose` idempotent) — every channel writer is completed and
-   the semaphore admits no one new. A publish after this point is a counted no-op for plain
+1. **Running** — writes admitted (affine lanes by `TryWrite` to their channel; non-affine by
+   `TryWrite` to the shared admission channel); every pump thread reading.
+2. **Stopping** (entered once; `Stop`/`Dispose` idempotent) — every channel writer is completed,
+   the admission channel's included, so no one new is admitted. A publish after this point is a counted no-op for plain
    messages (today they are silently absorbed by a dead queue; the counter is the improvement) and
    a `Fail` routed through the manager for a command (strictly better than today's silent expiry).
 3. **Draining** — each affine loop finishes its in-flight message (and, for an async handler,
